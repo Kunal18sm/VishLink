@@ -49,7 +49,7 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [templates, setTemplates] = useState<TemplateItem[]>(TEMPLATES);
-  const [chatInitialMode, setChatInitialMode] = useState<'bot' | 'admin'>('bot');
+  const [chatInitialMode, setChatInitialMode] = useState<'bot' | 'admin'>('admin');
 
   const [purchasedOrders, setPurchasedOrders] = useState<PurchasedOrder[]>([
     {
@@ -218,7 +218,7 @@ export default function App() {
         wishlistCount={wishlistCount}
         onOpenProfile={() => navigateToPage('profile')}
         onOpenAiChat={() => {
-          setChatInitialMode('bot');
+          setChatInitialMode('admin');
           navigateToPage('ai-chat');
         }}
         onOpenAdmin={() => navigateToPage('admin')}
@@ -376,7 +376,7 @@ export default function App() {
           <AiChatPage
             initialMode={chatInitialMode}
             onBack={() => {
-              setChatInitialMode('bot');
+              setChatInitialMode('admin');
               navigateToPage('home');
             }}
           />

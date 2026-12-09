@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Mail, Lock, User, Sparkles, LogIn, UserPlus, Loader2 } from 'lucide-react';
 import { LoadingOverlay } from './LoadingOverlay';
+import { logClientError } from '../utils/errorLogger';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -131,7 +132,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     if ((window as any).google?.accounts?.id) {
       (window as any).google.accounts.id.prompt();
     } else {
-      setErrorMsg('Google Sign-In is initializing. Please try again in a second.');
+      const msg = 'Google Sign-In is initializing. Please try again in a second.';
+      setErrorMsg(msg);
+      logClientError({ errorMessage: msg, errorType: 'Auth Error', email });
     }
   };
 

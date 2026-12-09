@@ -1,3 +1,5 @@
+import { logClientError } from './errorLogger';
+
 /**
  * Razorpay Standard Web Checkout Integration Helper
  * VishLink - Digital Wishing Webpage Generator
@@ -175,7 +177,9 @@ export const launchRazorpayCheckout = async (
 
   const isLoaded = await loadRazorpayScript();
   if (!isLoaded || !(window as any).Razorpay) {
-    throw new Error('Razorpay payment gateway SDK could not be loaded. Please check your internet connection.');
+    const sdkErrMsg = 'Razorpay payment gateway SDK could not be loaded. Please check your internet connection.';
+    logClientError({ errorMessage: sdkErrMsg, errorType: 'Payment Error', endpoint: 'razorpay.checkout.js' });
+    throw new Error(sdkErrMsg);
   }
 
   // 1. Create order on backend (amount in paise >= 100)
@@ -251,12 +255,27 @@ export const launchRazorpayCheckout = async (
           failedResponse.error?.description ||
           failedResponse.error?.reason ||
           'Payment failed. Please try again.';
+        logClientError({
+          errorMessage: errorMsg,
+          errorType: 'Payment Error',
+          endpoint: 'razorpay.payment.failed',
+          details: {
+            code: failedResponse.error?.code,
+            reason: failedResponse.error?.reason,
+            step: failedResponse.error?.step,
+          },
+        });
         reject(new Error(errorMsg));
       });
 
       rzpInstance.open();
     } catch (launchErr: any) {
       console.error('[Razorpay] Error creating instance:', launchErr);
+      logClientError({
+        errorMessage: launchErr?.message || 'Error launching Razorpay modal',
+        errorType: 'Payment Error',
+        errorStack: launchErr?.stack || '',
+      });
       reject(launchErr);
     }
   });

@@ -41,6 +41,9 @@ import {
   ShoppingCart,
   UserPlus,
   CreditCard,
+  Bug,
+  AlertTriangle,
+  Mail,
 } from 'lucide-react';
 
 
@@ -82,6 +85,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
     | 'templates'
     | 'add-template'
     | 'chats'
+    | 'errors'
     | 'feedback'
     | 'settings'
   >('dashboard');
@@ -139,6 +143,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
   const [loadingMoreUsers, setLoadingMoreUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [totalUsersCount, setTotalUsersCount] = useState(0);
+
+  // User Profile Modal State (View Profile + Direct Chat)
+  const [userProfileData, setUserProfileData] = useState<any | null>(null);
+  const [userProfileLoading, setUserProfileLoading] = useState(false);
+  const [userProfileTab, setUserProfileTab] = useState<'orders' | 'errors'>('orders');
+  const [profileChatInput, setProfileChatInput] = useState('');
+  const [profileChatSending, setProfileChatSending] = useState(false);
+  const [profileChatStatus, setProfileChatStatus] = useState('');
+
+  // Error Logs Tracker State
+  const [errorLogs, setErrorLogs] = useState<any[]>([]);
+  const [errorsLoading, setErrorsLoading] = useState(false);
+  const [errorSearch, setErrorSearch] = useState('');
+  const [errorStatusFilter, setErrorStatusFilter] = useState<'all' | 'unresolved' | 'resolved'>('all');
+  const [unresolvedErrorsCount, setUnresolvedErrorsCount] = useState(0);
+  const [totalErrorsCount, setTotalErrorsCount] = useState(0);
+  const [errorPage, setErrorPage] = useState(1);
+  const [hasMoreErrors, setHasMoreErrors] = useState(false);
+  const [expandedErrorId, setExpandedErrorId] = useState<string | null>(null);
 
   // Selected Payment Proof Modal
   const [selectedProofUrl, setSelectedProofUrl] = useState<string | null>(null);
@@ -199,8 +222,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
     fetchFeedbacks();
     fetchAdminNotifications();
     fetchCustomerChats();
+    fetchErrorLogs(1, '', 'all', true);
 
-    // Poll for new Admin notifications & Live customer chats every 6 seconds
+    // Poll for new Admin notifications, Error Logs & Live customer chats every 6 seconds
     const notifInterval = setInterval(() => {
       fetchAdminNotifications(true);
       fetchCustomerChats();
@@ -484,6 +508,170 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
     fetchInitialUsers(userSearch);
   };
 
+  // ---------------- USER PROFILE VIEWER & DIRECT CHAT ---------------- //
+  const handleOpenUserProfile = async (userId: string) => {
+    if (!userId) return;
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+
+    setUserProfileLoading(true);
+    setUserProfileTab('orders');
+    setProfileChatInput('');
+    setProfileChatStatus('');
+
+    try {
+      const res = await fetch(`/api/admin/users/${userId}/profile`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setUserProfileData(data);
+      } else {
+        alert(data.message || 'Failed to load user profile.');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Network error loading user profile.');
+    } finally {
+      setUserProfileLoading(false);
+    }
+  };
+
+  const handleSendChatFromProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetUserId = userProfileData?.user?._id;
+    const msg = profileChatInput.trim();
+    if (!targetUserId || !msg || profileChatSending) return;
+
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+
+    setProfileChatSending(true);
+    setProfileChatStatus('');
+    try {
+      const res = await fetch('/api/admin/chats/start', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ userId: targetUserId, initialMessage: msg }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.chat) {
+        setProfileChatInput('');
+        setProfileChatStatus('✅ Message sent to user chat!');
+        setUserProfileData((prev: any) => (prev ? { ...prev, chat: data.chat } : prev));
+        fetchCustomerChats();
+        setTimeout(() => setProfileChatStatus(''), 3500);
+      } else {
+        alert(data.message || 'Failed to send chat message.');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Network error sending message.');
+    } finally {
+      setProfileChatSending(false);
+    }
+  };
+
+  // ---------------- ERROR LOGS TRACKER FUNCTIONS ---------------- //
+  const fetchErrorLogs = async (
+    pageNum = 1,
+    searchVal = errorSearch,
+    statusVal = errorStatusFilter,
+    silent = false
+  ) => {
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+
+    if (!silent) setErrorsLoading(true);
+    try {
+      const url = `/api/admin/errors?page=${pageNum}&limit=40&search=${encodeURIComponent(
+        searchVal
+      )}&status=${encodeURIComponent(statusVal)}`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (pageNum === 1) {
+          setErrorLogs(data.errors || []);
+        } else {
+          setErrorLogs((prev) => {
+            const seen = new Set(prev.map((item) => item._id));
+            const nextItems = (data.errors || []).filter((item: any) => !seen.has(item._id));
+            return [...prev, ...nextItems];
+          });
+        }
+        setErrorPage(pageNum);
+        setTotalErrorsCount(data.totalErrors || 0);
+        setUnresolvedErrorsCount(data.unresolvedCount || 0);
+        setHasMoreErrors(Boolean(data.hasMore));
+      }
+    } catch (err) {
+      if (!silent) console.error('Fetch error logs failed:', err);
+    } finally {
+      if (!silent) setErrorsLoading(false);
+    }
+  };
+
+  const handleToggleResolveError = async (errorId: string) => {
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/errors/${errorId}/resolve`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.errorLog) {
+        setErrorLogs((prev) =>
+          prev.map((item) => (item._id === errorId ? { ...item, resolved: data.errorLog.resolved } : item))
+        );
+        setUnresolvedErrorsCount((prev) => (data.errorLog.resolved ? Math.max(0, prev - 1) : prev + 1));
+      }
+    } catch (err) {
+      console.error('Resolve toggle failed:', err);
+    }
+  };
+
+  const handleDeleteErrorLog = async (errorId: string) => {
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+    try {
+      const res = await fetch(`/api/admin/errors/${errorId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setErrorLogs((prev) => prev.filter((item) => item._id !== errorId));
+        fetchErrorLogs(1, errorSearch, errorStatusFilter, true);
+      }
+    } catch (err) {
+      console.error('Delete error log failed:', err);
+    }
+  };
+
+  const handleClearResolvedErrors = async () => {
+    if (!window.confirm('Clear all resolved error logs from database?')) return;
+    const token = localStorage.getItem('vishlink_token');
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/errors?scope=resolved', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAdminMsg(`Cleared ${data.deletedCount || 0} resolved error log(s).`);
+        fetchErrorLogs(1, errorSearch, errorStatusFilter);
+        setTimeout(() => setAdminMsg(''), 3000);
+      }
+    } catch (err) {
+      console.error('Clear resolved errors failed:', err);
+    }
+  };
+
   const fetchFeedbacks = async () => {
     const token = localStorage.getItem('vishlink_token');
     if (!token) return;
@@ -571,7 +759,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
       if (res.ok && data.success && data.chat) {
         setSelectedChat(data.chat);
         setCustomerChats((prev) =>
-          prev.map((c) => (c._id === data.chat._id ? data.chat : c))
+          prev.some((c) => c._id === data.chat._id)
+            ? prev.map((c) => (c._id === data.chat._id ? data.chat : c))
+            : [data.chat, ...prev]
         );
         setTimeout(scrollToChatBottom, 50);
       } else {
@@ -950,6 +1140,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                 fetchInitialUsers();
                 fetchFeedbacks();
                 fetchCustomerChats();
+                fetchErrorLogs(1, errorSearch, errorStatusFilter);
               }}
               className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 transition cursor-pointer"
             >
@@ -1078,6 +1269,26 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
             <span>Customer Support Chats ({customerChats.length})</span>
             {customerChats.some((c) => c.unreadByAdmin) && (
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping absolute -top-1 -right-1" />
+            )}
+          </button>
+
+          <button
+            onClick={() => {
+              setActiveTab('errors');
+              fetchErrorLogs(1, errorSearch, errorStatusFilter);
+            }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl transition cursor-pointer shrink-0 relative ${
+              activeTab === 'errors'
+                ? 'bg-red-600 text-white font-bold shadow-md'
+                : 'bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30'
+            }`}
+          >
+            <Bug className="w-4 h-4 text-red-400" />
+            <span>Error Logs ({totalErrorsCount})</span>
+            {unresolvedErrorsCount > 0 && (
+              <span className="bg-red-500 text-white text-[10px] font-black px-2 py-0.5 rounded-full">
+                {unresolvedErrorsCount}
+              </span>
             )}
           </button>
 
@@ -1548,6 +1759,35 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                   </span>
                 </button>
 
+                {/* Card: User Error Logs Tracker */}
+                <button
+                  onClick={() => {
+                    setActiveTab('errors');
+                    fetchErrorLogs(1, errorSearch, errorStatusFilter);
+                  }}
+                  className="group p-6 rounded-2xl bg-red-950/20 hover:bg-red-950/35 border border-red-500/30 hover:border-red-500 text-left transition-all duration-200 shadow-lg cursor-pointer relative"
+                >
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="w-12 h-12 rounded-xl bg-red-500/20 text-red-400 flex items-center justify-center text-xl group-hover:scale-110 transition-transform">
+                      <Bug className="w-6 h-6 text-red-400" />
+                    </div>
+                    {unresolvedErrorsCount > 0 && (
+                      <span className="bg-red-500 text-white text-[10px] font-black px-2.5 py-1 rounded-full">
+                        {unresolvedErrorsCount} UNRESOLVED
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-bold text-white text-base group-hover:text-red-400 transition-colors">
+                    User Error Logs
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Inspect all errors encountered by users along with their email, user ID &amp; details.
+                  </p>
+                  <span className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-red-400">
+                    View Error Logs ({totalErrorsCount}) →
+                  </span>
+                </button>
+
                 {/* Card 6: Feedbacks */}
                 <button
                   onClick={() => setActiveTab('feedback')}
@@ -1661,7 +1901,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                   <tbody className="divide-y divide-slate-800/80">
                     {users.map((u) => (
                       <tr key={u._id} className="hover:bg-slate-800/50 transition">
-                        <td className="py-3.5 px-4">
+                        <td
+                          onClick={() => handleOpenUserProfile(u._id)}
+                          className="py-3.5 px-4 cursor-pointer group"
+                          title="Click to view full user profile & send chat"
+                        >
                           <div className="flex items-center gap-3">
                             <img
                               src={
@@ -1669,16 +1913,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                                 `https://api.dicebear.com/7.x/notionists/svg?seed=${u.username || 'user'}`
                               }
                               alt=""
-                              className="w-9 h-9 rounded-xl border border-slate-700 bg-slate-800 shrink-0"
+                              className="w-9 h-9 rounded-xl border border-slate-700 bg-slate-800 shrink-0 group-hover:border-indigo-400 transition"
                             />
                             <div>
-                              <span className="font-bold text-white block">{u.username || 'User'}</span>
+                              <span className="font-bold text-white group-hover:text-indigo-300 transition block">
+                                {u.username || 'User'}
+                              </span>
                               <span className="text-[10px] text-slate-500 font-mono">ID: {u._id}</span>
                             </div>
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 font-mono text-slate-300">
+                        <td
+                          onClick={() => handleOpenUserProfile(u._id)}
+                          className="py-3.5 px-4 font-mono text-slate-300 cursor-pointer hover:text-indigo-300 transition"
+                        >
                           {u.email || 'N/A'}
                         </td>
 
@@ -1686,8 +1935,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                           {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : 'Earlier'}
                         </td>
 
-                        <td className="py-3.5 px-4 font-bold text-rose-400">
-                          {u.totalLinksCount || 0} Links
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-rose-400">
+                              {u.totalLinksCount || 0} Links
+                            </span>
+                            {Number(u.errorCount) > 0 && (
+                              <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-bold">
+                                {u.errorCount} Err
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         <td className="py-3.5 px-4">
@@ -1703,6 +1961,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                         </td>
 
                         <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            onClick={() => handleOpenUserProfile(u._id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+                            title="View user profile, orders, errors & send chat"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>View Profile</span>
+                          </button>
+
                           <button
                             onClick={() => handleStartChatWithUser(u._id)}
                             className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
@@ -2751,6 +3018,288 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
           </div>
         )}
 
+        {/* ---------------- 6B. DEDICATED USER ERROR LOGS TRACKER PAGE ---------------- */}
+        {activeTab === 'errors' && (
+          <div className="space-y-6 animate-in fade-in">
+            <div className="bg-slate-900/80 p-5 rounded-2xl border border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] uppercase font-bold tracking-widest text-red-400 bg-red-500/10 px-2.5 py-0.5 rounded-full border border-red-500/20">
+                    Automatic Database Error Tracker
+                  </span>
+                  {unresolvedErrorsCount > 0 && (
+                    <span className="text-[10px] font-black text-white bg-red-500 px-2 py-0.5 rounded-full">
+                      {unresolvedErrorsCount} Unresolved
+                    </span>
+                  )}
+                </div>
+                <h2 className="text-xl font-bold text-white flex items-center gap-2 mt-1.5">
+                  <Bug className="w-5 h-5 text-red-400" />
+                  All User Error Logs ({totalErrorsCount})
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Every frontend crash, API/payment failure, or validation error encountered by users is saved here with their email &amp; account details.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    fetchErrorLogs(1, errorSearch, errorStatusFilter);
+                  }}
+                  className="flex gap-2"
+                >
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={errorSearch}
+                      onChange={(e) => setErrorSearch(e.target.value)}
+                      placeholder="Search email, user, error..."
+                      className="bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-red-500 w-52 sm:w-64"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition cursor-pointer"
+                  >
+                    Search
+                  </button>
+                </form>
+
+                <button
+                  onClick={() => fetchErrorLogs(1, errorSearch, errorStatusFilter)}
+                  className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 transition cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+
+                <button
+                  onClick={handleClearResolvedErrors}
+                  className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-300 text-xs font-bold px-3 py-2 rounded-xl border border-slate-700 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear Resolved</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2 bg-slate-900/60 p-2.5 rounded-2xl border border-slate-800">
+              {(['all', 'unresolved', 'resolved'] as const).map((statusKey) => (
+                <button
+                  key={statusKey}
+                  type="button"
+                  onClick={() => {
+                    setErrorStatusFilter(statusKey);
+                    fetchErrorLogs(1, errorSearch, statusKey);
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer capitalize ${
+                    errorStatusFilter === statusKey
+                      ? statusKey === 'unresolved'
+                        ? 'bg-red-600 text-white shadow-md'
+                        : statusKey === 'resolved'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'bg-rose-500 text-white shadow-md'
+                      : 'bg-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {statusKey === 'all'
+                    ? `All Errors (${totalErrorsCount})`
+                    : statusKey === 'unresolved'
+                    ? `Unresolved (${unresolvedErrorsCount})`
+                    : 'Resolved'}
+                </button>
+              ))}
+            </div>
+
+            {/* Error Logs Table */}
+            <div className="bg-slate-900/80 rounded-2xl border border-slate-800 overflow-hidden shadow-xl">
+              {errorsLoading ? (
+                <div className="p-12 text-center text-xs text-slate-400">Loading error logs...</div>
+              ) : errorLogs.length === 0 ? (
+                <div className="p-12 text-center space-y-2">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
+                  <h3 className="text-base font-bold text-white">No Error Logs Found</h3>
+                  <p className="text-xs text-slate-400">
+                    No errors match your current filter. Any future user errors will automatically appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800/80">
+                  {errorLogs.map((errItem) => {
+                    const userObj = errItem.user && typeof errItem.user === 'object' ? errItem.user : null;
+                    const resolvedUserId = userObj?._id || (typeof errItem.user === 'string' ? errItem.user : null);
+                    const displayName = userObj?.username || errItem.username || 'Guest Visitor';
+                    const displayEmail = userObj?.email || errItem.email || 'Guest / Not Logged In';
+                    const isExpanded = expandedErrorId === errItem._id;
+
+                    return (
+                      <div
+                        key={errItem._id}
+                        className={`p-4 sm:p-5 transition ${
+                          errItem.resolved ? 'bg-slate-950/30 opacity-75' : 'bg-slate-900/60 hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                          <div className="space-y-2 flex-1 min-w-0">
+                            {/* Top Badges */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                  errItem.resolved
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-red-500/20 text-red-300 border-red-500/30'
+                                }`}
+                              >
+                                {errItem.resolved ? '✓ Resolved' : '● Unresolved'}
+                              </span>
+
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                {errItem.errorType || 'Error'}
+                              </span>
+
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
+                                {errItem.source || 'frontend'}
+                                {errItem.statusCode ? ` • HTTP ${errItem.statusCode}` : ''}
+                              </span>
+
+                              <span className="text-[11px] text-slate-500 font-mono">
+                                {errItem.createdAt ? new Date(errItem.createdAt).toLocaleString() : ''}
+                              </span>
+                            </div>
+
+                            {/* User & Email Row */}
+                            <div className="flex flex-wrap items-center gap-3 text-xs">
+                              <span className="font-bold text-white inline-flex items-center gap-1.5">
+                                <Users className="w-3.5 h-3.5 text-indigo-400" />
+                                {displayName}
+                              </span>
+                              <span className="font-mono text-rose-300 bg-rose-500/10 px-2.5 py-0.5 rounded-lg border border-rose-500/20 inline-flex items-center gap-1.5">
+                                <Mail className="w-3 h-3 text-rose-400" />
+                                {displayEmail}
+                              </span>
+                              {resolvedUserId && (
+                                <span className="text-[10px] text-slate-500 font-mono">
+                                  User ID: {resolvedUserId}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Error Message */}
+                            <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-3 text-xs text-red-200 font-medium break-words">
+                              {errItem.errorMessage}
+                            </div>
+
+                            {/* Endpoint / Page URL */}
+                            {(errItem.endpoint || errItem.pageUrl) && (
+                              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono">
+                                {errItem.endpoint && (
+                                  <span>
+                                    Endpoint: <span className="text-slate-200">{errItem.method} {errItem.endpoint}</span>
+                                  </span>
+                                )}
+                                {errItem.pageUrl && (
+                                  <span className="truncate max-w-md">
+                                    Page: <span className="text-slate-300">{errItem.pageUrl}</span>
+                                  </span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Expandable Stack / Details */}
+                            {(errItem.errorStack || (errItem.details && Object.keys(errItem.details).length > 0)) && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedErrorId(isExpanded ? null : errItem._id)}
+                                  className="text-[11px] font-bold text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                                >
+                                  {isExpanded ? '▾ Hide Technical Details' : '▸ View Stack / Technical Details'}
+                                </button>
+                                {isExpanded && (
+                                  <pre className="mt-2 p-3 rounded-xl bg-black/60 border border-slate-800 text-[10px] text-slate-300 overflow-x-auto max-h-48 whitespace-pre-wrap">
+                                    {errItem.errorStack ? `${errItem.errorStack}\n` : ''}
+                                    {errItem.details && Object.keys(errItem.details).length > 0
+                                      ? `Details: ${JSON.stringify(errItem.details, null, 2)}`
+                                      : ''}
+                                  </pre>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Right Actions */}
+                          <div className="flex flex-wrap lg:flex-col items-center lg:items-end gap-2 shrink-0">
+                            {resolvedUserId && (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenUserProfile(resolvedUserId)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View Profile</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartChatWithUser(resolvedUserId)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" />
+                                  <span>Chat</span>
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleResolveError(errItem._id)}
+                                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1 ${
+                                  errItem.resolved
+                                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                                    : 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>{errItem.resolved ? 'Reopen' : 'Mark Resolved'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteErrorLog(errItem._id)}
+                                className="p-1.5 rounded-xl bg-red-500/15 hover:bg-red-500/30 text-red-300 transition cursor-pointer"
+                                title="Delete Error Log"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {hasMoreErrors && (
+                <div className="p-4 text-center border-t border-slate-800 bg-slate-950/60">
+                  <button
+                    type="button"
+                    onClick={() => fetchErrorLogs(errorPage + 1, errorSearch, errorStatusFilter)}
+                    className="inline-flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs px-5 py-2.5 rounded-xl border border-slate-700 transition cursor-pointer"
+                  >
+                    Load More Errors
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ---------------- 7. DEDICATED FEEDBACKS PAGE ---------------- */}
         {activeTab === 'feedback' && (
           <div className="space-y-6 animate-in fade-in">
@@ -2990,6 +3539,306 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                 alt="Payment Proof Screenshot"
                 className="max-h-[70vh] mx-auto rounded-xl border border-slate-700 object-contain shadow-2xl bg-black/40"
               />
+            </div>
+          </div>
+        )}
+
+        {/* User Profile & Direct Chat Modal */}
+        {(userProfileLoading || userProfileData) && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-xs">
+            <div className="bg-slate-900 border border-slate-800 w-full max-w-4xl max-h-[90vh] rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+              {userProfileLoading ? (
+                <div className="p-16 text-center text-xs text-slate-300 space-y-3">
+                  <RefreshCw className="w-8 h-8 text-indigo-400 animate-spin mx-auto" />
+                  <p className="font-bold">Loading User Profile...</p>
+                </div>
+              ) : (
+                userProfileData && (
+                  <>
+                    {/* Profile Header */}
+                    <div className="p-5 sm:p-6 bg-slate-950 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shrink-0">
+                      <div className="flex items-center gap-4 min-w-0">
+                        <img
+                          src={
+                            userProfileData.user?.avatarUrl ||
+                            `https://api.dicebear.com/7.x/notionists/svg?seed=${userProfileData.user?.username || 'user'}`
+                          }
+                          alt=""
+                          className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-indigo-500/40 bg-slate-800 shrink-0 object-cover"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-lg sm:text-xl font-extrabold text-white truncate">
+                              {userProfileData.user?.username || 'User'}
+                            </h3>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                                userProfileData.user?.role === 'admin' || userProfileData.user?.isAdmin
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                  : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              }`}
+                            >
+                              {userProfileData.user?.role === 'admin' || userProfileData.user?.isAdmin
+                                ? '👑 Admin'
+                                : 'Verified User'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-mono text-rose-300 truncate mt-0.5">
+                            {userProfileData.user?.email || 'No email'}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 mt-1.5">
+                            <span className="font-mono">ID: {userProfileData.user?._id}</span>
+                            <span>•</span>
+                            <span>
+                              Joined:{' '}
+                              {userProfileData.user?.date || userProfileData.user?.createdAt
+                                ? new Date(userProfileData.user?.date || userProfileData.user?.createdAt).toLocaleDateString()
+                                : 'N/A'}
+                            </span>
+                            <span>•</span>
+                            <span>Auth: {userProfileData.user?.googleId ? 'Google' : 'Email/Password'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const uid = userProfileData.user?._id;
+                            setUserProfileData(null);
+                            if (uid) handleStartChatWithUser(uid);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer shadow-md"
+                        >
+                          <Headphones className="w-3.5 h-3.5" />
+                          <span>Open Full Chat</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setUserProfileData(null)}
+                          className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition cursor-pointer"
+                          title="Close Profile"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Modal Scrollable Body */}
+                    <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+                      {/* Quick Stats Row */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 uppercase font-bold block">Total Links</span>
+                          <span className="text-lg font-extrabold text-rose-400">
+                            {userProfileData.orders?.length || 0}
+                          </span>
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 uppercase font-bold block">User Errors</span>
+                          <span className="text-lg font-extrabold text-red-400">
+                            {userProfileData.errors?.length || 0}
+                          </span>
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 uppercase font-bold block">Coins / Credits</span>
+                          <span className="text-lg font-extrabold text-amber-400">
+                            {userProfileData.user?.coins ?? 0}
+                          </span>
+                        </div>
+                        <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                          <span className="text-[10px] text-slate-400 uppercase font-bold block">Chat Messages</span>
+                          <span className="text-lg font-extrabold text-sky-400">
+                            {userProfileData.chat?.messages?.length || 0}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Send Direct Chat Message Box */}
+                      <div className="p-4 rounded-2xl bg-gradient-to-br from-rose-950/30 via-slate-950 to-slate-950 border border-rose-500/30 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                            <MessageSquare className="w-4 h-4 text-rose-400" />
+                            Send Direct Chat Message to {userProfileData.user?.username || 'User'}
+                          </h4>
+                          {profileChatStatus && (
+                            <span className="text-[11px] font-bold text-emerald-400">{profileChatStatus}</span>
+                          )}
+                        </div>
+
+                        {userProfileData.chat?.messages?.length > 0 && (
+                          <div className="max-h-36 overflow-y-auto space-y-2 p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                            {userProfileData.chat.messages.slice(-5).map((m: any, idx: number) => (
+                              <div
+                                key={m._id || idx}
+                                className={`text-[11px] p-2 rounded-lg ${
+                                  m.senderRole === 'admin'
+                                    ? 'bg-purple-600/20 text-purple-200 border border-purple-500/20 ml-6'
+                                    : 'bg-slate-800 text-slate-200 mr-6'
+                                }`}
+                              >
+                                <span className="font-bold text-[10px] opacity-75 block mb-0.5">
+                                  {m.senderRole === 'admin' ? 'Admin' : userProfileData.user?.username || 'User'}
+                                </span>
+                                {m.text}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <form onSubmit={handleSendChatFromProfile} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={profileChatInput}
+                            onChange={(e) => setProfileChatInput(e.target.value)}
+                            placeholder={`Type a message to ${userProfileData.user?.username || 'this user'}...`}
+                            className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-rose-500"
+                          />
+                          <button
+                            type="submit"
+                            disabled={profileChatSending || !profileChatInput.trim()}
+                            className="inline-flex items-center gap-1.5 bg-gradient-to-r from-rose-600 to-pink-600 hover:from-rose-500 hover:to-pink-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md disabled:opacity-50 transition cursor-pointer shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>{profileChatSending ? 'Sending...' : 'Send Chat'}</span>
+                          </button>
+                        </form>
+                      </div>
+
+                      {/* Sub-tabs inside User Profile: Orders vs Errors */}
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
+                          <button
+                            type="button"
+                            onClick={() => setUserProfileTab('orders')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                              userProfileTab === 'orders'
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Purchased Links ({userProfileData.orders?.length || 0})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setUserProfileTab('errors')}
+                            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                              userProfileTab === 'errors'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            User Errors ({userProfileData.errors?.length || 0})
+                          </button>
+                        </div>
+
+                        {userProfileTab === 'orders' ? (
+                          userProfileData.orders?.length > 0 ? (
+                            <div className="space-y-2.5">
+                              {userProfileData.orders.map((ord: any) => (
+                                <div
+                                  key={ord._id || ord.purchaseId}
+                                  className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                                >
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-bold text-white truncate">{ord.webName}</span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                          ord.isLive
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : 'bg-amber-500/20 text-amber-300'
+                                        }`}
+                                      >
+                                        {ord.isLive ? 'Live' : 'Pending'}
+                                      </span>
+                                      <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
+                                        {ord.dbType || (ord.isTemporary === false ? 'Permanent' : 'Temporary')}
+                                      </span>
+                                    </div>
+                                    <p className="text-slate-400 text-[11px]">
+                                      To: <span className="text-rose-300">{ord.receiver}</span> • From:{' '}
+                                      <span className="text-slate-200">{ord.sender}</span> • Price:{' '}
+                                      <span className="text-emerald-400 font-bold">
+                                        {ord.price === 0 ? 'FREE' : `₹${ord.price}`}
+                                      </span>
+                                    </p>
+                                    <p className="text-[10px] font-mono text-slate-500">
+                                      ID: {ord.purchaseId} • {ord.date ? new Date(ord.date).toLocaleString() : ''}
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {getProofImageUrl(ord.paymentProofUrl) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedProofUrl(getProofImageUrl(ord.paymentProofUrl))}
+                                        className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
+                                      >
+                                        Proof
+                                      </button>
+                                    )}
+                                    {ord.webUrl && (
+                                      <a
+                                        href={ord.webUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-3 py-1.5 rounded-xl bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                                      >
+                                        <ExternalLink className="w-3 h-3" />
+                                        <span>Open Link</span>
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-slate-500 py-6 text-center bg-slate-950/60 rounded-2xl border border-slate-800">
+                              This user has not created any wish links yet.
+                            </p>
+                          )
+                        ) : userProfileData.errors?.length > 0 ? (
+                          <div className="space-y-2.5">
+                            {userProfileData.errors.map((uErr: any) => (
+                              <div
+                                key={uErr._id}
+                                className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-1.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                      {uErr.errorType}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-slate-400">
+                                      {uErr.source} {uErr.statusCode ? `• ${uErr.statusCode}` : ''}
+                                    </span>
+                                  </div>
+                                  <span className="text-[10px] text-slate-500 font-mono">
+                                    {uErr.createdAt ? new Date(uErr.createdAt).toLocaleString() : ''}
+                                  </span>
+                                </div>
+                                <p className="text-red-200 font-medium">{uErr.errorMessage}</p>
+                                {uErr.endpoint && (
+                                  <p className="text-[10px] font-mono text-slate-400">
+                                    {uErr.method} {uErr.endpoint}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-500 py-6 text-center bg-slate-950/60 rounded-2xl border border-slate-800">
+                            No errors recorded for this user.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </>
+                )
+              )}
             </div>
           </div>
         )}

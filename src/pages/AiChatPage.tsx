@@ -34,7 +34,7 @@ const getChatSessionId = (): string => {
   return sId;
 };
 
-export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'bot' }) => {
+export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'admin' }) => {
   const [chatMode, setChatMode] = useState<'bot' | 'admin'>(initialMode);
 
   useEffect(() => {
@@ -244,21 +244,8 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'b
           </div>
         </div>
 
-        {/* Mode Selector Tabs (AI Bot vs Live Admin Support) */}
+        {/* Mode Selector Tabs (Live Admin Support vs AI Bot) */}
         <div className="flex items-center p-1 bg-white/10 rounded-2xl border border-white/10 max-w-md mx-auto sm:mx-0">
-          <button
-            type="button"
-            onClick={() => setChatMode('bot')}
-            className={`flex-1 inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-              chatMode === 'bot'
-                ? 'bg-white text-slate-900 shadow-md'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            <Bot className="w-4 h-4 text-[#e15b70]" />
-            <span>AI Support Bot</span>
-          </button>
-
           <button
             type="button"
             onClick={() => setChatMode('admin')}
@@ -270,6 +257,19 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'b
           >
             <Headphones className="w-4 h-4" />
             <span>Chat with Admin</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setChatMode('bot')}
+            className={`flex-1 inline-flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+              chatMode === 'bot'
+                ? 'bg-white text-slate-900 shadow-md'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <Bot className="w-4 h-4 text-[#e15b70]" />
+            <span>AI Support Bot</span>
           </button>
         </div>
       </div>

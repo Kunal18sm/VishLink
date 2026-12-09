@@ -31,6 +31,7 @@ import { TemplateItem, PurchasedOrder } from '../types';
 import { InstagramBanner } from '../components/InstagramBanner';
 import { LoadingOverlay } from '../components/LoadingOverlay';
 import { launchRazorpayCheckout } from '../utils/razorpay';
+import { logClientError } from '../utils/errorLogger';
 
 
 interface CustomizePageProps {
@@ -65,6 +66,15 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const reportCustomizeError = (msg: string, errorType = 'Validation Error') => {
+    setErrorMsg(msg);
+    logClientError({
+      errorMessage: msg,
+      errorType,
+      details: { templateId: template.id, templateTitle: template.title },
+    });
+  };
 
   // Feedback modal state
   const [isFeedbackModalOpen, setIsFeedbackModalOpen] = useState(false);
@@ -160,7 +170,7 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
     setErrorMsg('');
 
     if (!receiverName.trim()) {
-      setErrorMsg("Please enter Recipient's Name.");
+      reportCustomizeError("Please enter Recipient's Name.");
       const el = document.getElementById('recipient-name-input');
       el?.focus();
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -168,7 +178,7 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
     }
 
     if (!senderName.trim()) {
-      setErrorMsg("Please enter Your Name.");
+      reportCustomizeError("Please enter Your Name.");
       const el = document.getElementById('sender-name-input');
       el?.focus();
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -176,7 +186,7 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
     }
 
     if (!specialMessage.trim()) {
-      setErrorMsg('Please enter a Wish Message.');
+      reportCustomizeError('Please enter a Wish Message.');
       const el = document.getElementById('special-message-input');
       el?.focus();
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -184,7 +194,7 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
     }
 
     if (requiredPhotosCount > 0 && selectedFiles.length < requiredPhotosCount) {
-      setErrorMsg(`Please upload ${requiredPhotosCount} photo(s) required for this template.`);
+      reportCustomizeError(`Please upload ${requiredPhotosCount} photo(s) required for this template.`);
       const el = document.getElementById('photo-upload-section');
       el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
@@ -277,22 +287,22 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
 
     // Strict Validations
     if (!receiverName.trim()) {
-      setErrorMsg("Kripya Recipient's Name (To) zaroor bharein.");
+      reportCustomizeError("Kripya Recipient's Name (To) zaroor bharein.");
       return;
     }
 
     if (!senderName.trim()) {
-      setErrorMsg("Kripya Your Name (From) zaroor bharein.");
+      reportCustomizeError("Kripya Your Name (From) zaroor bharein.");
       return;
     }
 
     if (!specialMessage.trim()) {
-      setErrorMsg('Kripya Personalized Wish Message zaroor bharein.');
+      reportCustomizeError('Kripya Personalized Wish Message zaroor bharein.');
       return;
     }
 
     if (requiredPhotosCount > 0 && selectedFiles.length < requiredPhotosCount) {
-      setErrorMsg(
+      reportCustomizeError(
         `Is template ke liye exactly ${requiredPhotosCount} photo(s) upload karna zaroori hai. (Aapne ${selectedFiles.length} photo upload ki hai)`
       );
       return;
@@ -300,7 +310,7 @@ export const CustomizePage: React.FC<CustomizePageProps> = ({
 
     // Payment proof screenshot is strictly mandatory for paid orders
     if (totalPrice > 0 && paymentMethod === 'manual_upi' && !paymentProofFile) {
-      setErrorMsg('Payment screenshot upload karna zaroori hai. Kripya apna payment screenshot upload karein.');
+      reportCustomizeError('Payment screenshot upload karna zaroori hai. Kripya apna payment screenshot upload karein.');
       const proofEl = document.getElementById('payment-proof-input');
       proofEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;

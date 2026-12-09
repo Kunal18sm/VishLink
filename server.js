@@ -18,6 +18,7 @@ import { User } from './models/user.js';
 import { WebSample } from './models/WebSample.js';
 import { PurchasedWeb } from './models/purchasedWeb.js';
 import { Chat } from './models/chat.js';
+import { ErrorLog } from './models/errorLog.js';
 import { generateReply } from './utils/geminiBot.js';
 import { AdminNotification } from './models/adminNotification.js';
 import { notifyAdmin, getVapidPublicKey, saveAdminPushSubscription, sendWebPushToAdmins } from './utils/adminNotifier.js';
@@ -68,6 +69,157 @@ const upload = multer({
 app.use(cors());
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+
+// Helper to save user/system errors safely to MongoDB ErrorLog collection
+const saveErrorLog = async ({
+  userId = null,
+  email = '',
+  username = '',
+  errorMessage = 'Unknown error',
+  errorType = 'General Error',
+  source = 'backend',
+  statusCode = 0,
+  endpoint = '',
+  method = '',
+  pageUrl = '',
+  errorStack = '',
+  userAgent = '',
+  details = {},
+}) => {
+  try {
+    let resolvedUserId = userId && mongoose.Types.ObjectId.isValid(userId) ? userId : null;
+    let resolvedEmail = String(email || '').trim().toLowerCase();
+    let resolvedUsername = String(username || '').trim();
+
+    if (resolvedUserId) {
+      const dbUser = await User.findById(resolvedUserId).select('email username').lean();
+      if (dbUser) {
+        if (!resolvedEmail) resolvedEmail = dbUser.email || '';
+        if (!resolvedUsername) resolvedUsername = dbUser.username || '';
+      }
+    } else if (resolvedEmail && resolvedEmail !== 'guest / not logged in') {
+      const dbUser = await User.findOne({ email: resolvedEmail }).select('_id email username').lean();
+      if (dbUser) {
+        resolvedUserId = dbUser._id;
+        resolvedEmail = dbUser.email || resolvedEmail;
+        if (!resolvedUsername) resolvedUsername = dbUser.username || '';
+      }
+    }
+
+    const cleanMessage = String(errorMessage || 'Unknown error').trim().slice(0, 2000);
+    if (!cleanMessage) return null;
+
+    const doc = new ErrorLog({
+      user: resolvedUserId,
+      email: resolvedEmail || 'Guest / Not Logged In',
+      username: resolvedUsername || (resolvedEmail ? resolvedEmail.split('@')[0] : 'Guest Visitor'),
+      errorMessage: cleanMessage,
+      errorType: String(errorType || 'General Error').slice(0, 100),
+      source: source === 'frontend' ? 'frontend' : 'backend',
+      statusCode: Number(statusCode) || 0,
+      endpoint: String(endpoint || '').slice(0, 300),
+      method: String(method || '').slice(0, 16),
+      pageUrl: String(pageUrl || '').slice(0, 500),
+      errorStack: String(errorStack || '').slice(0, 4000),
+      userAgent: String(userAgent || '').slice(0, 500),
+      details: details && typeof details === 'object' ? details : {},
+    });
+
+    await doc.save();
+
+    if (Number(statusCode) >= 500 || errorType === 'Server Error' || errorType === 'Frontend Runtime Error' || errorType === 'Payment Error') {
+      notifyAdmin({
+        type: 'USER_ERROR',
+        title: `⚠️ Error Alert (${doc.errorType})`,
+        message: `${doc.username} (${doc.email}): ${cleanMessage.slice(0, 140)}`,
+        details: {
+          errorId: doc._id,
+          userId: resolvedUserId,
+          email: doc.email,
+          username: doc.username,
+          endpoint: doc.endpoint,
+          statusCode: doc.statusCode,
+        },
+      }).catch(() => {});
+    }
+
+    return doc;
+  } catch (logErr) {
+    console.error('Failed to persist ErrorLog:', logErr.message);
+    return null;
+  }
+};
+
+// Automatic API error capture middleware for backend responses with status >= 400
+app.use((req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      const status = res.statusCode || 200;
+      const reqUrl = req.originalUrl || req.url || '';
+      const shouldSkip =
+        reqUrl.startsWith('/api/errors') ||
+        (reqUrl.startsWith('/api/auth/me') && (status === 401 || status === 403)) ||
+        (reqUrl.startsWith('/api/admin/') && status < 500);
+
+      if (status >= 400 && !shouldSkip && !res.locals.__errorLogged) {
+        res.locals.__errorLogged = true;
+        const msg =
+          (body && typeof body === 'object' && (body.message || body.error)) ||
+          `HTTP ${status} error on ${reqUrl}`;
+
+        let errorType = 'API Error';
+        if (status >= 500) errorType = 'Server Error';
+        else if (reqUrl.includes('payment') || reqUrl.includes('create-order') || reqUrl.includes('orders')) errorType = 'Order / Payment Error';
+        else if (reqUrl.includes('auth')) errorType = 'Auth Error';
+        else if (status === 400) errorType = 'Validation Error';
+
+        const bodyEmail =
+          req.body && typeof req.body === 'object'
+            ? (req.body.email || (typeof req.body.emailOrUsername === 'string' && req.body.emailOrUsername.includes('@') ? req.body.emailOrUsername : ''))
+            : '';
+
+        let resolvedReqUser = req.user || null;
+        if (!resolvedReqUser && req.headers['authorization']) {
+          const bearerToken = String(req.headers['authorization']).split(' ')[1];
+          if (bearerToken) {
+            try {
+              resolvedReqUser = jwt.verify(bearerToken, JWT_SECRET);
+            } catch {
+              // ignore invalid/expired token
+            }
+          }
+        }
+
+        const safeDetails = {};
+        if (req.body && typeof req.body === 'object') {
+          if (req.body.templateId) safeDetails.templateId = String(req.body.templateId);
+          if (req.body.webName) safeDetails.webName = String(req.body.webName);
+          if (req.body.purchaseMode) safeDetails.purchaseMode = String(req.body.purchaseMode);
+        }
+
+        saveErrorLog({
+          userId: resolvedReqUser?.id || null,
+          email: resolvedReqUser?.email || bodyEmail || '',
+          username: resolvedReqUser?.username || req.body?.username || req.body?.senderName || '',
+          errorMessage: msg,
+          errorType,
+          source: 'backend',
+          statusCode: status,
+          endpoint: reqUrl,
+          method: req.method,
+          pageUrl: req.headers['referer'] || '',
+          userAgent: req.headers['user-agent'] || '',
+          details: safeDetails,
+        }).catch(() => {});
+      }
+    } catch (interceptErr) {
+      console.error('Error interceptor notice:', interceptErr.message);
+    }
+    return originalJson(body);
+  };
+  next();
+});
 
 // 1. Primary MongoDB Connection (Temporary & Main Data)
 const mongoUrl = process.env.MongoDB_URL || 'mongodb://localhost:27017/vishlink';
@@ -1230,6 +1382,8 @@ app.get('/api/admin/orders', authenticateToken, adminOnly, async (req, res) => {
 
     const templatesCount = await WebSample.countDocuments({});
     const usersCount = await User.countDocuments({});
+    const errorsCount = await ErrorLog.countDocuments({});
+    const unresolvedErrorsCount = await ErrorLog.countDocuments({ resolved: false });
 
     const pendingOrdersCount = allOrders.filter(
       (o) => o.isLive === false || o.isLive === 'false' || (o.price > 0 && o.isLive !== true)
@@ -1244,6 +1398,8 @@ app.get('/api/admin/orders', authenticateToken, adminOnly, async (req, res) => {
         pendingOrdersCount,
         templatesCount,
         usersCount,
+        errorsCount,
+        unresolvedErrorsCount,
       },
       orders: allOrders,
     });
@@ -1284,9 +1440,13 @@ app.get('/api/admin/users', authenticateToken, adminOnly, async (req, res) => {
       users.map(async (u) => {
         const tempCount = await PurchasedWeb.countDocuments({ author: u._id });
         const permCount = await PermanentPurchasedWeb.countDocuments({ author: u._id });
+        const errorCount = await ErrorLog.countDocuments({
+          $or: [{ user: u._id }, ...(u.email ? [{ email: u.email.toLowerCase() }] : [])],
+        });
         return {
           ...u,
           totalLinksCount: tempCount + permCount,
+          errorCount,
         };
       })
     );
@@ -1299,6 +1459,48 @@ app.get('/api/admin/users', authenticateToken, adminOnly, async (req, res) => {
       totalUsers,
       totalPages,
       hasMore: page < totalPages,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Admin User Full Profile (User details + Orders + Error Logs + Admin Chat Thread)
+app.get('/api/admin/users/:id/profile', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID format.' });
+    }
+    const user = await User.findById(req.params.id).select('-passwordHash').lean();
+    if (!user) return res.status(404).json({ success: false, message: 'User not found' });
+
+    const [tempOrders, permOrders, userErrors, existingChat] = await Promise.all([
+      PurchasedWeb.find({ author: user._id }).sort({ date: -1 }).lean(),
+      PermanentPurchasedWeb.find({ author: user._id }).sort({ date: -1 }).lean(),
+      ErrorLog.find({
+        $or: [{ user: user._id }, ...(user.email ? [{ email: user.email.toLowerCase() }] : [])],
+      })
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean(),
+      Chat.findOne({ user: user._id, chatMode: 'admin' }).lean(),
+    ]);
+
+    const combinedOrders = [
+      ...tempOrders.map((o) => ({ ...o, dbType: 'Temporary' })),
+      ...permOrders.map((o) => ({ ...o, dbType: 'Permanent' })),
+    ].sort((a, b) => new Date(b.date || b.createdAt || 0) - new Date(a.date || a.createdAt || 0));
+
+    res.json({
+      success: true,
+      user: {
+        ...user,
+        totalLinksCount: combinedOrders.length,
+        errorCount: userErrors.length,
+      },
+      orders: combinedOrders,
+      errors: userErrors,
+      chat: existingChat || null,
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -1963,6 +2165,173 @@ app.delete('/api/admin/feedback/:id', authenticateToken, adminOnly, async (req, 
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
+});
+
+// ---------------- USER ERROR LOGGING & ADMIN ERROR TRACKER ROUTES ---------------- //
+
+// Log Client/User Error to MongoDB
+app.post('/api/errors/log', optionalAuth, async (req, res) => {
+  try {
+    const {
+      errorMessage,
+      errorType = 'Frontend Error',
+      source = 'frontend',
+      statusCode = 0,
+      endpoint = '',
+      method = '',
+      pageUrl = '',
+      errorStack = '',
+      details = {},
+      email = '',
+      username = '',
+      userId = null,
+    } = req.body || {};
+
+    if (!errorMessage || !String(errorMessage).trim()) {
+      return res.status(400).json({ success: false, message: 'errorMessage is required.' });
+    }
+
+    const saved = await saveErrorLog({
+      userId: req.user?.id || userId || null,
+      email: req.user?.email || email || '',
+      username: req.user?.username || username || '',
+      errorMessage,
+      errorType,
+      source,
+      statusCode,
+      endpoint,
+      method,
+      pageUrl,
+      errorStack,
+      userAgent: req.headers['user-agent'] || '',
+      details,
+    });
+
+    res.json({ success: true, errorLog: saved });
+  } catch (err) {
+    console.error('Log error endpoint failed:', err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Admin: Fetch All Error Logs (Searchable + Filterable + Paginated)
+app.get('/api/admin/errors', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
+    const search = req.query.search ? String(req.query.search).trim() : '';
+    const status = req.query.status ? String(req.query.status).trim() : 'all';
+    const type = req.query.type ? String(req.query.type).trim() : 'all';
+
+    const filter = {};
+    if (status === 'unresolved') filter.resolved = false;
+    else if (status === 'resolved') filter.resolved = true;
+
+    if (type && type !== 'all') {
+      filter.errorType = type;
+    }
+
+    if (search) {
+      filter.$or = [
+        { email: { $regex: search, $options: 'i' } },
+        { username: { $regex: search, $options: 'i' } },
+        { errorMessage: { $regex: search, $options: 'i' } },
+        { errorType: { $regex: search, $options: 'i' } },
+        { endpoint: { $regex: search, $options: 'i' } },
+      ];
+    }
+
+    const [totalErrors, unresolvedCount, errors] = await Promise.all([
+      ErrorLog.countDocuments(filter),
+      ErrorLog.countDocuments({ resolved: false }),
+      ErrorLog.find(filter)
+        .populate('user', 'username email avatarUrl role')
+        .sort({ createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    const totalPages = Math.ceil(totalErrors / limit) || 1;
+
+    res.json({
+      success: true,
+      errors,
+      totalErrors,
+      unresolvedCount,
+      page,
+      totalPages,
+      hasMore: page < totalPages,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message, errors: [] });
+  }
+});
+
+// Admin: Toggle or Mark Error Log as Resolved
+app.put('/api/admin/errors/:id/resolve', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    const doc = await ErrorLog.findById(req.params.id);
+    if (!doc) return res.status(404).json({ success: false, message: 'Error log not found.' });
+
+    const nextResolved = typeof req.body?.resolved === 'boolean' ? req.body.resolved : !doc.resolved;
+    doc.resolved = nextResolved;
+    doc.resolvedAt = nextResolved ? new Date() : null;
+    await doc.save();
+
+    res.json({ success: true, errorLog: doc });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Admin: Delete Single Error Log
+app.delete('/api/admin/errors/:id', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    await ErrorLog.findByIdAndDelete(req.params.id);
+    res.json({ success: true, message: 'Error log deleted.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Admin: Bulk Delete Error Logs (resolved or all)
+app.delete('/api/admin/errors', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    const scope = String(req.query.scope || 'resolved').toLowerCase();
+    const filter = scope === 'all' ? {} : { resolved: true };
+    const result = await ErrorLog.deleteMany(filter);
+    res.json({ success: true, deletedCount: result.deletedCount || 0 });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Express Global Error Handler
+app.use((err, req, res, next) => {
+  console.error('Unhandled Express Error:', err);
+  if (res.headersSent) return next(err);
+
+  const status = err.status || err.statusCode || 500;
+  saveErrorLog({
+    userId: req.user?.id || null,
+    email: req.user?.email || req.body?.email || '',
+    username: req.user?.username || req.body?.username || '',
+    errorMessage: err.message || 'Internal Server Error',
+    errorType: 'Server Error',
+    source: 'backend',
+    statusCode: status,
+    endpoint: req.originalUrl || req.url || '',
+    method: req.method,
+    pageUrl: req.headers['referer'] || '',
+    errorStack: err.stack || '',
+    userAgent: req.headers['user-agent'] || '',
+  }).catch(() => {});
+
+  res.status(status).json({
+    success: false,
+    message: err.message || 'An unexpected server error occurred.',
+  });
 });
 
 // Serve static assets from dist directory if available

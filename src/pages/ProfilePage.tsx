@@ -170,6 +170,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const handleLogoutClick = () => {
     localStorage.removeItem('vishlink_token');
+    localStorage.removeItem('vishlink_user');
     if (onLogout) onLogout();
     onBack();
   };
