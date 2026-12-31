@@ -135,7 +135,8 @@ export function initGlobalErrorTracking(): void {
 
     try {
       const response = await nativeFetch(input, init);
-      if (!response.ok && !urlStr.includes('/api/errors/log') && !urlStr.includes('/api/admin/')) {
+      const isApiCall = urlStr.includes('/api/');
+      if (!response.ok && isApiCall && !urlStr.includes('/api/errors/log') && !urlStr.includes('/api/admin/')) {
         const contentType = response.headers.get('content-type') || '';
         if (!contentType.includes('application/json')) {
           logClientError({
@@ -149,9 +150,14 @@ export function initGlobalErrorTracking(): void {
       }
       return response;
     } catch (networkErr: any) {
-      if (!urlStr.includes('/api/errors/log')) {
+      const errName = String(networkErr?.name || '');
+      const errMsg = String(networkErr?.message || '');
+      const isAborted = errName === 'AbortError' || /abort|cancel/i.test(errMsg);
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+      if (!isAborted && !isOffline && urlStr.includes('/api/') && !urlStr.includes('/api/errors/log')) {
         logClientError({
-          errorMessage: networkErr?.message || `Network request failed for ${urlStr}`,
+          errorMessage: errMsg || `Network request failed for ${urlStr}`,
           errorType: 'Network Error',
           endpoint: urlStr,
           method,

@@ -33,6 +33,27 @@ export class ErrorBoundary extends Component<Props, State> {
     });
   }
 
+  private handleClearCacheAndReload = async () => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      try {
+        localStorage.removeItem('vishlink_selected_template');
+      } catch {
+        // ignore
+      }
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  };
+
   public render(): ReactNode {
     if (this.state.hasError) {
       return (
@@ -48,13 +69,21 @@ export class ErrorBoundary extends Component<Props, State> {
             <p className="text-[11px] font-mono bg-slate-100 text-rose-600 p-2.5 rounded-xl break-words">
               {this.state.errorMessage}
             </p>
-            <button
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#e15b70] hover:bg-[#c94358] text-white text-xs font-bold shadow-md transition cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>Reload Page</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2 justify-center">
+              <button
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#e15b70] hover:bg-[#c94358] text-white text-xs font-bold shadow-md transition cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>Reload Page</span>
+              </button>
+              <button
+                onClick={this.handleClearCacheAndReload}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-md transition cursor-pointer"
+              >
+                <span>Clear Cache &amp; Reload</span>
+              </button>
+            </div>
           </div>
         </div>
       );

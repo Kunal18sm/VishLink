@@ -11,6 +11,7 @@ import {
   CheckCheck,
   Clock,
 } from 'lucide-react';
+import { safeGetItem, safeSetItem, safeParseJsonResponse } from '../utils/safeStorage';
 
 interface Message {
   id: string;
@@ -26,10 +27,10 @@ interface AiChatPageProps {
 }
 
 const getChatSessionId = (): string => {
-  let sId = localStorage.getItem('vishlink_chat_session_id');
+  let sId = safeGetItem('vishlink_chat_session_id');
   if (!sId) {
     sId = 'session_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
-    localStorage.setItem('vishlink_chat_session_id', sId);
+    safeSetItem('vishlink_chat_session_id', sId);
   }
   return sId;
 };
@@ -70,14 +71,15 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
   const fetchChatHistory = async (mode: 'bot' | 'admin') => {
     try {
       const sId = getChatSessionId();
-      const token = localStorage.getItem('vishlink_token');
+      const token = safeGetItem('vishlink_token');
       const headers: Record<string, string> = {
         'x-session-id': sId,
       };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch(`/api/chat/history?chatMode=${mode}&sessionId=${encodeURIComponent(sId)}`, { headers });
-      const data = await res.json();
+      if (!res.ok) return;
+      const data = await safeParseJsonResponse(res);
       if (res.ok && data.success && Array.isArray(data.messages)) {
         const formatted: Message[] = data.messages.map((m: any, idx: number) => ({
           id: m._id || String(idx),
@@ -152,7 +154,7 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
       }));
 
       const sId = getChatSessionId();
-      const token = localStorage.getItem('vishlink_token');
+      const token = safeGetItem('vishlink_token');
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'x-session-id': sId,
@@ -170,7 +172,7 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
         }),
       });
 
-      const data = await res.json();
+      const data = await safeParseJsonResponse(res);
       if (data.messages && Array.isArray(data.messages)) {
         const formatted: Message[] = data.messages.map((m: any, idx: number) => ({
           id: m._id || String(idx),

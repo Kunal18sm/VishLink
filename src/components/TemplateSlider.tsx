@@ -17,22 +17,25 @@ export const TemplateSlider: React.FC<TemplateSliderProps> = ({
 }) => {
   const [currentPage, setCurrentPage] = useState(0);
 
-  // Filter templates if an occasion is selected
+  // Filter templates safely if an occasion is selected
+  const safeTemplates = Array.isArray(templates) ? templates.filter(Boolean) : [];
   const filteredTemplates = selectedOccasion
-    ? templates.filter((t) =>
+    ? safeTemplates.filter((t) =>
+        Array.isArray(t.occasions) &&
         t.occasions.some(
-          (occ) => occ.toLowerCase() === selectedOccasion.toLowerCase()
+          (occ) => String(occ || '').toLowerCase() === selectedOccasion.toLowerCase()
         )
       )
-    : templates;
+    : safeTemplates;
 
-  const displayTemplates = filteredTemplates.length > 0 ? filteredTemplates : templates;
+  const displayTemplates = filteredTemplates.length > 0 ? filteredTemplates : safeTemplates;
 
   const ITEMS_PER_PAGE = 6;
-  const totalPages = Math.ceil(displayTemplates.length / ITEMS_PER_PAGE);
+  const totalPages = Math.max(1, Math.ceil(displayTemplates.length / ITEMS_PER_PAGE));
+  const safeCurrentPage = currentPage >= totalPages ? 0 : currentPage;
   const visibleTemplates = displayTemplates.slice(
-    currentPage * ITEMS_PER_PAGE,
-    (currentPage + 1) * ITEMS_PER_PAGE
+    safeCurrentPage * ITEMS_PER_PAGE,
+    (safeCurrentPage + 1) * ITEMS_PER_PAGE
   );
 
   const handlePrev = () => {
@@ -85,7 +88,7 @@ export const TemplateSlider: React.FC<TemplateSliderProps> = ({
           {totalPages > 1 && (
             <div className="flex items-center justify-between mb-6">
               <span className="text-xs font-semibold text-slate-500">
-                Page {currentPage + 1} of {totalPages} ({displayTemplates.length} templates available)
+                Page {safeCurrentPage + 1} of {totalPages} ({displayTemplates.length} templates available)
               </span>
 
               <div className="flex items-center gap-2">
@@ -224,7 +227,7 @@ export const TemplateSlider: React.FC<TemplateSliderProps> = ({
                   key={idx}
                   onClick={() => setCurrentPage(idx)}
                   className={`h-2.5 rounded-full transition-all duration-300 cursor-pointer ${
-                    currentPage === idx
+                    safeCurrentPage === idx
                       ? 'w-8 bg-[#e15b70]'
                       : 'w-2.5 bg-slate-200 hover:bg-slate-400'
                   }`}

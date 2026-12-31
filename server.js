@@ -31,7 +31,9 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'vishlink_jwt_secret_key_2026';
-const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || '';
+const GOOGLE_CLIENT_ID =
+  process.env.GOOGLE_CLIENT_ID ||
+  '406817513870-g70h24bmi8216l6i1kpibd7nodgd9lhh.apps.googleusercontent.com';
 const googleClient = GOOGLE_CLIENT_ID ? new OAuth2Client(GOOGLE_CLIENT_ID) : null;
 
 // Primary Cloudinary Setup
@@ -387,26 +389,39 @@ app.post('/api/admin/notifications/test-push', authenticateToken, adminOnly, asy
 // Register
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { email, username, password } = req.body;
-    if (!email || !username || !password) {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!rawEmail || !rawUsername || !rawPassword) {
       return res.status(400).json({ success: false, message: 'Please provide email, username and password.' });
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
-    if (existing) {
-      return res.status(400).json({ success: false, message: 'User with this email already exists.' });
+    if (rawPassword.length < 4) {
+      return res.status(400).json({ success: false, message: 'Password must be at least 4 characters long.' });
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const existing = await User.findOne({ email: rawEmail });
+    if (existing) {
+      return res.status(400).json({
+        success: false,
+        message: existing.googleId && !existing.passwordHash
+          ? 'This email is already registered with Google. Please click "Continue with Google" to log in.'
+          : 'User with this email already exists. Please log in instead.',
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(rawPassword, 10);
     const adminEmails = ['kunal.81789vishu@gmail.com', 'yash.97184@ybl'];
-    const role = adminEmails.includes(email.toLowerCase()) ? 'admin' : 'user';
+    const isAdmin = adminEmails.includes(rawEmail);
+    const role = isAdmin ? 'admin' : 'user';
 
     const newUser = new User({
-      email: email.toLowerCase(),
-      username,
+      email: rawEmail,
+      username: rawUsername,
       passwordHash,
       role,
-      isAdmin: role === 'admin',
+      isAdmin,
     });
     await newUser.save();
 
@@ -423,10 +438,11 @@ app.post('/api/auth/register', async (req, res) => {
       },
     }).catch((err) => console.error('Admin signup notify error:', err));
 
-
-    const token = jwt.sign({ id: newUser._id, email: newUser.email, username: newUser.username, role: newUser.role }, JWT_SECRET, {
-      expiresIn: '7d',
-    });
+    const token = jwt.sign(
+      { id: newUser._id, email: newUser.email, username: newUser.username, role: newUser.role },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
 
     res.json({
       success: true,
@@ -434,6 +450,7 @@ app.post('/api/auth/register', async (req, res) => {
       token,
       user: {
         id: newUser._id,
+        _id: newUser._id,
         email: newUser.email,
         username: newUser.username,
         avatarUrl: newUser.avatarUrl,
@@ -442,6 +459,12 @@ app.post('/api/auth/register', async (req, res) => {
       },
     });
   } catch (err) {
+    if (err && err.code === 11000) {
+      return res.status(400).json({
+        success: false,
+        message: 'An account with this email already exists. Please log in.',
+      });
+    }
     res.status(500).json({ success: false, message: err.message });
   }
 });
@@ -449,39 +472,53 @@ app.post('/api/auth/register', async (req, res) => {
 // Login (Email or Username)
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email, username, emailOrUsername, password } = req.body;
+    const { email, username, emailOrUsername, password } = req.body || {};
     const loginInput = String(emailOrUsername || email || username || '').trim();
+    const rawPassword = typeof password === 'string' ? password : '';
 
-    if (!loginInput || !password) {
+    if (!loginInput || !rawPassword) {
       return res.status(400).json({ success: false, message: 'Email/Username and password are required.' });
     }
 
+    const escapedLogin = loginInput.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const user = await User.findOne({
       $or: [
         { email: loginInput.toLowerCase() },
-        { username: { $regex: `^${loginInput.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&')}$`, $options: 'i' } },
+        { username: { $regex: `^${escapedLogin}$`, $options: 'i' } },
       ],
     });
 
-    if (!user || !user.passwordHash) {
-      return res.status(400).json({ success: false, message: 'Invalid credentials.' });
+    if (!user) {
+      return res.status(400).json({ success: false, message: 'No account found with this email or username.' });
     }
 
-    const isMatch = await bcrypt.compare(password, user.passwordHash);
+    if (!user.passwordHash) {
+      return res.status(400).json({
+        success: false,
+        message: 'This account uses Google Sign-In. Please click "Continue with Google" to log in.',
+      });
+    }
+
+    const isMatch = await bcrypt.compare(rawPassword, user.passwordHash);
     if (!isMatch) {
-      return res.status(400).json({ success: false, message: 'Invalid credentials.' });
+      return res.status(400).json({ success: false, message: 'Incorrect password. Please try again.' });
     }
 
     const adminEmails = ['kunal.81789vishu@gmail.com', 'yash.97184@ybl'];
-    if (adminEmails.includes(user.email.toLowerCase()) && user.role !== 'admin') {
+    const isAdminUser =
+      user.role === 'admin' || user.isAdmin === true || adminEmails.includes(user.email.toLowerCase());
+    if (isAdminUser && (user.role !== 'admin' || user.isAdmin !== true)) {
       user.role = 'admin';
       user.isAdmin = true;
-      await user.save();
+      await user.save().catch(() => {});
     }
 
-    const token = jwt.sign({ id: user._id, email: user.email, username: user.username, role: user.role }, JWT_SECRET, {
-      expiresIn: '7d',
-    });
+    const resolvedRole = isAdminUser ? 'admin' : 'user';
+    const token = jwt.sign(
+      { id: user._id, email: user.email, username: user.username, role: resolvedRole },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
 
     res.json({
       success: true,
@@ -489,11 +526,12 @@ app.post('/api/auth/login', async (req, res) => {
       token,
       user: {
         id: user._id,
+        _id: user._id,
         email: user.email,
         username: user.username,
         avatarUrl: user.avatarUrl,
-        role: user.role,
-        isAdmin: user.isAdmin || user.role === 'admin',
+        role: resolvedRole,
+        isAdmin: isAdminUser,
       },
     });
   } catch (err) {
@@ -504,13 +542,13 @@ app.post('/api/auth/login', async (req, res) => {
 // Google Sign In
 app.post('/api/auth/google', async (req, res) => {
   try {
-    const { credential, googleUser } = req.body;
+    const { credential, googleUser } = req.body || {};
     let email = '';
     let username = '';
     let googleId = '';
     let avatarUrl = '';
 
-    if (credential) {
+    if (credential && typeof credential === 'string') {
       if (googleClient && GOOGLE_CLIENT_ID) {
         try {
           const ticket = await googleClient.verifyIdToken({
@@ -518,40 +556,35 @@ app.post('/api/auth/google', async (req, res) => {
             audience: GOOGLE_CLIENT_ID,
           });
           const payload = ticket.getPayload();
-          email = payload?.email || '';
-          username = payload?.name || payload?.email?.split('@')[0] || 'User';
-          googleId = payload?.sub || '';
-          avatarUrl = payload?.picture || '';
+          email = String(payload?.email || '').trim().toLowerCase();
+          username = String(payload?.name || email.split('@')[0] || 'Google User').trim();
+          googleId = String(payload?.sub || '');
+          avatarUrl = String(payload?.picture || '');
         } catch (verifyErr) {
           console.warn('googleClient verifyIdToken fallback:', verifyErr.message);
         }
       }
 
-      if (!email && typeof credential === 'string' && credential.includes('.')) {
+      if (!email && credential.includes('.')) {
         try {
-          const base64Url = credential.split('.')[1];
-          const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-          const jsonPayload = decodeURIComponent(
-            Buffer.from(base64, 'base64')
-              .toString()
-              .split('')
-              .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-              .join('')
-          );
-          const payload = JSON.parse(jsonPayload);
-          email = payload?.email || '';
-          username = payload?.name || payload?.email?.split('@')[0] || 'Google User';
-          googleId = payload?.sub || '';
-          avatarUrl = payload?.picture || '';
+          const parts = credential.split('.');
+          if (parts.length >= 2) {
+            const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+            const payload = JSON.parse(payloadJson);
+            email = String(payload?.email || '').trim().toLowerCase();
+            username = String(payload?.name || email.split('@')[0] || 'Google User').trim();
+            googleId = String(payload?.sub || '');
+            avatarUrl = String(payload?.picture || '');
+          }
         } catch (e) {
-          console.error('Credential decode error:', e);
+          console.error('Credential decode error:', e.message);
         }
       }
-    } else if (googleUser) {
-      email = googleUser.email;
-      username = googleUser.name || googleUser.username || email.split('@')[0];
-      googleId = googleUser.id || googleUser.sub || 'google_' + Date.now();
-      avatarUrl = googleUser.picture || googleUser.avatarUrl || '';
+    } else if (googleUser && typeof googleUser === 'object') {
+      email = String(googleUser.email || '').trim().toLowerCase();
+      username = String(googleUser.name || googleUser.username || email.split('@')[0] || 'Google User').trim();
+      googleId = String(googleUser.id || googleUser.sub || 'google_' + Date.now());
+      avatarUrl = String(googleUser.picture || googleUser.avatarUrl || '');
     } else {
       return res.status(400).json({ success: false, message: 'Invalid Google authentication payload.' });
     }
@@ -561,46 +594,74 @@ app.post('/api/auth/google', async (req, res) => {
     }
 
     const adminEmails = ['kunal.81789vishu@gmail.com', 'yash.97184@ybl'];
-    const isAdmin = adminEmails.includes(email.toLowerCase());
+    const isAdminEmail = adminEmails.includes(email);
 
-    let user = await User.findOne({ email: email.toLowerCase() });
+    let user = await User.findOne({ email });
     if (!user) {
-      user = new User({
-        email: email.toLowerCase(),
-        username,
-        googleId,
-        avatarUrl,
-        role: isAdmin ? 'admin' : 'user',
-        isAdmin,
-      });
-      await user.save();
+      try {
+        user = new User({
+          email,
+          username: username || email.split('@')[0] || 'Google User',
+          googleId,
+          avatarUrl,
+          role: isAdminEmail ? 'admin' : 'user',
+          isAdmin: isAdminEmail,
+        });
+        await user.save();
 
-      // Trigger Admin Notification for New Google Signup
-      notifyAdmin({
-        type: 'NEW_USER_SIGNUP',
-        title: '🎉 New Google Signup',
-        message: `User ${user.username} (${user.email}) signed up via Google!`,
-        details: {
-          userId: user._id,
-          username: user.username,
-          email: user.email,
-          provider: 'Google One-Tap / OAuth',
-        },
-      }).catch((err) => console.error('Admin google signup notify error:', err));
-    } else {
-
-      if (avatarUrl && !user.avatarUrl) user.avatarUrl = avatarUrl;
-      if (googleId && !user.googleId) user.googleId = googleId;
-      if (isAdmin && user.role !== 'admin') {
-        user.role = 'admin';
-        user.isAdmin = true;
+        // Trigger Admin Notification for New Google Signup
+        notifyAdmin({
+          type: 'NEW_USER_SIGNUP',
+          title: '🎉 New Google Signup',
+          message: `User ${user.username} (${user.email}) signed up via Google!`,
+          details: {
+            userId: user._id,
+            username: user.username,
+            email: user.email,
+            provider: 'Google One-Tap / OAuth',
+          },
+        }).catch((err) => console.error('Admin google signup notify error:', err));
+      } catch (createErr) {
+        // Handle concurrent duplicate Google sign-in clicks cleanly (E11000)
+        if (createErr && createErr.code === 11000) {
+          user = await User.findOne({ email });
+        } else {
+          throw createErr;
+        }
       }
-      await user.save();
     }
 
-    const token = jwt.sign({ id: user._id, email: user.email, username: user.username, role: user.role }, JWT_SECRET, {
-      expiresIn: '7d',
-    });
+    if (!user) {
+      return res.status(500).json({ success: false, message: 'Could not create or retrieve user account.' });
+    }
+
+    let needsSave = false;
+    if (avatarUrl && !user.avatarUrl) {
+      user.avatarUrl = avatarUrl;
+      needsSave = true;
+    }
+    if (googleId && !user.googleId) {
+      user.googleId = googleId;
+      needsSave = true;
+    }
+    if (isAdminEmail && (user.role !== 'admin' || user.isAdmin !== true)) {
+      user.role = 'admin';
+      user.isAdmin = true;
+      needsSave = true;
+    }
+    if (needsSave) {
+      await user.save().catch((saveErr) => {
+        console.warn('Google user profile sync warning:', saveErr.message);
+      });
+    }
+
+    const isAdminUser = user.role === 'admin' || user.isAdmin === true || isAdminEmail;
+    const resolvedRole = isAdminUser ? 'admin' : 'user';
+    const token = jwt.sign(
+      { id: user._id, email: user.email, username: user.username, role: resolvedRole },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
 
     res.json({
       success: true,
@@ -608,11 +669,12 @@ app.post('/api/auth/google', async (req, res) => {
       token,
       user: {
         id: user._id,
+        _id: user._id,
         email: user.email,
         username: user.username,
         avatarUrl: user.avatarUrl,
-        role: user.role,
-        isAdmin: user.isAdmin || user.role === 'admin',
+        role: resolvedRole,
+        isAdmin: isAdminUser,
       },
     });
   } catch (err) {
@@ -868,12 +930,20 @@ const handleVerifyRazorpayPayment = async (req, res) => {
       };
 
       await PurchasedWeb.findOneAndUpdate(
-        { $or: [{ purchaseId: orderId }, { _id: mongoose.Types.ObjectId.isValid(orderId) ? orderId : null }] },
-        { $set: updatePayload }
+        {
+          $or: [{ purchaseId: orderId }, { _id: mongoose.Types.ObjectId.isValid(orderId) ? orderId : null }],
+          isFakePaymentProof: { $ne: true },
+          isRejected: { $ne: true },
+        },
+        { $set: { ...updatePayload, isDisabled: false, linkStatus: 'live' } }
       );
       await PermanentPurchasedWeb.findOneAndUpdate(
-        { $or: [{ purchaseId: orderId }, { _id: mongoose.Types.ObjectId.isValid(orderId) ? orderId : null }] },
-        { $set: updatePayload }
+        {
+          $or: [{ purchaseId: orderId }, { _id: mongoose.Types.ObjectId.isValid(orderId) ? orderId : null }],
+          isFakePaymentProof: { $ne: true },
+          isRejected: { $ne: true },
+        },
+        { $set: { ...updatePayload, isDisabled: false, linkStatus: 'live' } }
       );
     }
 
@@ -1063,6 +1133,12 @@ app.post(
         author: authorUser ? authorUser._id : null,
         isTemporary: isTemp,
         isLive: isLiveStatus,
+        isFakePaymentProof: false,
+        isRejected: false,
+        isDisabled: false,
+        linkStatus: isLiveStatus ? 'live' : 'pending',
+        originalPurchaseId: purchaseId,
+        originalWebUrl: generatedWishingUrl,
         adminInteracted: false,
         adminInterected: false,
         expiresAt: isTemp ? new Date(Date.now() + 180 * 24 * 60 * 60 * 1000) : null,
@@ -1158,14 +1234,18 @@ app.get('/api/orders/my-orders', authenticateToken, async (req, res) => {
 
     const formatOrderDoc = (o) => {
       const isExpired = o.expiresAt ? new Date(o.expiresAt) <= now : false;
-      const isLive = Boolean(o.isLive) && !isExpired;
+      const isFake = isOrderRejectedDoc(o);
+      const isDisabled = Boolean(o.isDisabled) || isFake;
+      const isLive = Boolean(o.isLive) && !isExpired && !isFake && !isDisabled;
+      const displayPurchaseId = o.originalPurchaseId || String(o.purchaseId || '').replace(/^REJECTED__/, '') || String(o._id);
 
       return {
         _id: String(o._id || ''),
-        id: o.purchaseId || String(o._id),
-        purchaseId: o.purchaseId || String(o._id),
-        wishingSlug: o.purchaseId || String(o._id),
-        wishingUrl: o.webUrl || '',
+        id: displayPurchaseId,
+        purchaseId: displayPurchaseId,
+        wishingSlug: displayPurchaseId,
+        wishingUrl: isFake || isDisabled ? '' : (isDisabledWebUrl(o.webUrl) ? '' : (o.webUrl || '')),
+        originalWebUrl: o.originalWebUrl || (isDisabledWebUrl(o.webUrl) ? '' : (o.webUrl || '')),
         templateName: o.webName || 'Wishing Template',
         webName: o.webName || 'Wishing Template',
         senderName: o.sender || '',
@@ -1176,12 +1256,24 @@ app.get('/api/orders/my-orders', authenticateToken, async (req, res) => {
         totalPrice: Number(o.price) || 0,
         rawDate: new Date(o.date || o.createdAt || Date.now()).getTime(),
         purchaseDate: new Date(o.date || o.createdAt || Date.now()).toLocaleDateString(),
-        status: isExpired ? 'Expired' : isLive ? 'Active & Ready' : 'Processing',
+        status: isFake
+          ? 'Fake Payment Rejected'
+          : isDisabled
+          ? 'Link Disabled'
+          : isExpired
+          ? 'Expired'
+          : isLive
+          ? 'Active & Ready'
+          : 'Processing',
         isLive,
         isExpired,
+        isFakePaymentProof: isFake,
+        isRejected: Boolean(o.isRejected) || isFake,
+        isDisabled,
+        linkStatus: isFake ? 'rejected' : isDisabled ? 'disabled' : isLive ? 'live' : 'pending',
+        adminFakePaymentNote: o.adminFakePaymentNote || (isFake ? DEFAULT_FAKE_PAYMENT_NOTE : ''),
         musicTrack: o.musicTrack || 'Happy Birthday Remix',
         isTemporary: o.isTemporary !== false,
-        isFakePaymentProof: false,
       };
     };
 
@@ -1192,6 +1284,11 @@ app.get('/api/orders/my-orders', authenticateToken, async (req, res) => {
       if (o._id) dbPurchaseIds.add(o._id);
       if (o.purchaseId) dbPurchaseIds.add(o.purchaseId);
     });
+    [...tempOrders, ...permOrders].forEach((o) => {
+      if (o._id) dbPurchaseIds.add(String(o._id));
+      if (o.purchaseId) dbPurchaseIds.add(String(o.purchaseId));
+      if (o.originalPurchaseId) dbPurchaseIds.add(String(o.originalPurchaseId));
+    });
 
     const webColl = Array.isArray(currentUser?.webCollection) ? currentUser.webCollection : [];
     const legacyWebCollOrders = webColl
@@ -1200,13 +1297,15 @@ app.get('/api/orders/my-orders', authenticateToken, async (req, res) => {
         return pId && !dbPurchaseIds.has(pId);
       })
       .map((item) => {
-        const isLive = Boolean(item.permanentLink) && !item.isFakePaymentProof;
+        const isFake = Boolean(item.isFakePaymentProof) || Boolean(item.isRejected);
+        const isDisabled = Boolean(item.isDisabled) || isFake;
+        const isLive = Boolean(item.permanentLink) && !isFake && !isDisabled;
         return {
           _id: String(item.purchasedId || item._id || ''),
           id: item.purchasedId ? String(item.purchasedId) : String(item._id),
           purchaseId: item.purchasedId ? String(item.purchasedId) : String(item._id),
           wishingSlug: item.purchasedId ? String(item.purchasedId) : String(item._id),
-          wishingUrl: item.permanentLink || '',
+          wishingUrl: isFake || isDisabled ? '' : (item.permanentLink || ''),
           templateName: item.webName || 'Wish Link Webpage',
           webName: item.webName || 'Wish Link Webpage',
           senderName: '',
@@ -1216,19 +1315,22 @@ app.get('/api/orders/my-orders', authenticateToken, async (req, res) => {
           totalPrice: Number(item.price) || 0,
           rawDate: new Date(item.dateOfBuy || item.adminActionAt || Date.now()).getTime(),
           purchaseDate: new Date(item.dateOfBuy || item.adminActionAt || Date.now()).toLocaleDateString(),
-          status: item.isFakePaymentProof ? 'Fake Payment Rejected' : item.permanentLink ? 'Active & Live' : 'Order Recorded',
+          status: isFake ? 'Fake Payment Rejected' : isDisabled ? 'Link Disabled' : item.permanentLink ? 'Active & Live' : 'Order Recorded',
           isLive,
-          isFakePaymentProof: Boolean(item.isFakePaymentProof),
-          adminFakePaymentNote: item.adminFakePaymentNote || '',
+          isFakePaymentProof: isFake,
+          isRejected: Boolean(item.isRejected) || isFake,
+          isDisabled,
+          linkStatus: isFake ? 'rejected' : isDisabled ? 'disabled' : isLive ? 'live' : 'pending',
+          adminFakePaymentNote: item.adminFakePaymentNote || (isFake ? DEFAULT_FAKE_PAYMENT_NOTE : ''),
           isTemporary: true,
         };
       });
 
     const allHistoryCombined = [...dbOrdersList, ...legacyWebCollOrders].sort((a, b) => b.rawDate - a.rawDate);
 
-    // Active links MUST strictly be currently live, non-expired, and non-rejected links!
+    // Active links MUST strictly be currently live, non-expired, non-disabled, and non-rejected links!
     const activeLinksOnly = allHistoryCombined.filter(
-      (o) => Boolean(o.isLive) && !o.isFakePaymentProof && !o.isExpired && Boolean(o.wishingUrl)
+      (o) => Boolean(o.isLive) && !o.isFakePaymentProof && !o.isRejected && !o.isDisabled && !o.isExpired && Boolean(o.wishingUrl)
     );
 
     res.json({
@@ -1268,6 +1370,13 @@ app.put('/api/orders/:id/update', authenticateToken, async (req, res) => {
     
     if (order.author && order.author.toString() !== req.user.id && !isAdmin) {
       return res.status(403).json({ success: false, message: 'You are not authorized to edit this wish link.' });
+    }
+
+    if (isOrderRejectedDoc(order) && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'This wish link has been disabled by admin due to fake payment proof and cannot be edited.',
+      });
     }
 
     if (senderName && senderName.trim()) order.sender = senderName.trim();
@@ -1327,26 +1436,39 @@ app.get('/api/orders/find', async (req, res) => {
     const { query } = req.query;
     if (!query) return res.status(400).json({ success: false, message: 'Please enter Order ID or Link Slug' });
 
-    let order = await PurchasedWeb.findOne({
-      $or: [{ purchaseId: String(query).trim() }, { webUrl: { $regex: String(query).trim(), $options: 'i' } }],
-    }).lean();
+    const cleanQuery = String(query).trim();
+    const escapedQuery = cleanQuery.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
+    const searchFilter = {
+      $or: [
+        { purchaseId: cleanQuery },
+        { purchaseId: `REJECTED__${cleanQuery}` },
+        { originalPurchaseId: cleanQuery },
+        { webUrl: { $regex: escapedQuery, $options: 'i' } },
+        { originalWebUrl: { $regex: escapedQuery, $options: 'i' } },
+      ],
+    };
+
+    let order = await PurchasedWeb.findOne(searchFilter).lean();
 
     if (!order) {
-      order = await PermanentPurchasedWeb.findOne({
-        $or: [{ purchaseId: String(query).trim() }, { webUrl: { $regex: String(query).trim(), $options: 'i' } }],
-      }).lean();
+      order = await PermanentPurchasedWeb.findOne(searchFilter).lean();
     }
 
     if (!order) {
       return res.status(404).json({ success: false, message: 'No wish link or order found matching query.' });
     }
 
+    const isFake = isOrderRejectedDoc(order);
+    const isDisabled = Boolean(order.isDisabled) || isFake;
+    const isLive = Boolean(order.isLive) && !isFake && !isDisabled;
+    const displayId = order.originalPurchaseId || String(order.purchaseId || '').replace(/^REJECTED__/, '') || String(order._id);
+
     res.json({
       success: true,
       order: {
-        id: order.purchaseId,
-        wishingSlug: order.purchaseId,
-        wishingUrl: order.webUrl,
+        id: displayId,
+        wishingSlug: displayId,
+        wishingUrl: isFake || isDisabled ? '' : (isDisabledWebUrl(order.webUrl) ? '' : order.webUrl),
         templateName: order.webName || 'Wishing Template',
         webName: order.webName || 'Wishing Template',
         senderName: order.sender,
@@ -1356,7 +1478,12 @@ app.get('/api/orders/find', async (req, res) => {
         themeColor: order.themeColor,
         totalPrice: order.price,
         purchaseDate: new Date(order.date).toLocaleDateString(),
-        status: order.isLive ? 'Active & Ready' : 'Processing',
+        status: isFake ? 'Fake Payment Rejected' : isDisabled ? 'Link Disabled' : isLive ? 'Active & Ready' : 'Processing',
+        isLive,
+        isFakePaymentProof: isFake,
+        isRejected: Boolean(order.isRejected) || isFake,
+        isDisabled,
+        adminFakePaymentNote: order.adminFakePaymentNote || (isFake ? DEFAULT_FAKE_PAYMENT_NOTE : ''),
         musicTrack: order.musicTrack,
         isTemporary: order.isTemporary,
       },
@@ -1385,8 +1512,9 @@ app.get('/api/admin/orders', authenticateToken, adminOnly, async (req, res) => {
     const errorsCount = await ErrorLog.countDocuments({});
     const unresolvedErrorsCount = await ErrorLog.countDocuments({ resolved: false });
 
+    const rejectedOrdersCount = allOrders.filter((o) => isOrderRejectedDoc(o)).length;
     const pendingOrdersCount = allOrders.filter(
-      (o) => o.isLive === false || o.isLive === 'false' || (o.price > 0 && o.isLive !== true)
+      (o) => !isOrderRejectedDoc(o) && (o.isLive === false || o.isLive === 'false' || (o.price > 0 && o.isLive !== true))
     ).length;
 
     res.json({
@@ -1396,6 +1524,7 @@ app.get('/api/admin/orders', authenticateToken, adminOnly, async (req, res) => {
         tempOrdersCount: tempOrders.length,
         permOrdersCount: permOrders.length,
         pendingOrdersCount,
+        rejectedOrdersCount,
         templatesCount,
         usersCount,
         errorsCount,
@@ -1630,10 +1759,46 @@ app.delete('/api/admin/templates/:id', authenticateToken, adminOnly, async (req,
   }
 });
 
+const DEFAULT_FAKE_PAYMENT_NOTE = 'Fake payment proof submitted. Request was rejected by admin.';
+
+function isDisabledWebUrl(url) {
+  return typeof url === 'string' && url.trim().toLowerCase().startsWith('disabled://');
+}
+
+function isOrderRejectedDoc(o) {
+  if (!o) return false;
+  return Boolean(
+    o.isFakePaymentProof ||
+    o.isRejected ||
+    o.linkStatus === 'rejected' ||
+    String(o.purchaseId || '').startsWith('REJECTED__') ||
+    isDisabledWebUrl(o.webUrl)
+  );
+}
+
+function getOriginalPurchaseId(o) {
+  const existingOrig = String(o?.originalPurchaseId || '').trim();
+  if (existingOrig) return existingOrig.replace(/^REJECTED__/, '');
+  return String(o?.purchaseId || o?._id || '').trim().replace(/^REJECTED__/, '');
+}
+
+function getOriginalWebUrl(o) {
+  const existingOrig = String(o?.originalWebUrl || '').trim();
+  if (existingOrig && !isDisabledWebUrl(existingOrig)) return existingOrig;
+  const currentUrl = String(o?.webUrl || '').trim();
+  if (currentUrl && !isDisabledWebUrl(currentUrl)) return currentUrl;
+  return '';
+}
+
 function buildOrderLookupFilter(rawId) {
   const cleanId = String(rawId || '').trim();
+  const baseId = cleanId.replace(/^REJECTED__/, '');
   const conditions = [
     { purchaseId: cleanId },
+    { purchaseId: baseId },
+    { purchaseId: `REJECTED__${baseId}` },
+    { originalPurchaseId: cleanId },
+    { originalPurchaseId: baseId },
     { id: cleanId },
     { wishingSlug: cleanId },
   ];
@@ -1643,28 +1808,375 @@ function buildOrderLookupFilter(rawId) {
   return { $or: conditions };
 }
 
+async function disableOrderDocWithoutDelete(Model, doc, note = DEFAULT_FAKE_PAYMENT_NOTE, now = new Date()) {
+  const origPurchaseId = getOriginalPurchaseId(doc);
+  const origWebUrl = getOriginalWebUrl(doc);
+  const disabledPurchaseId = `REJECTED__${origPurchaseId}`;
+  const disabledWebUrl = `disabled://rejected/${origPurchaseId}`;
+
+  const updateFields = {
+    isLive: false,
+    isFakePaymentProof: true,
+    isRejected: true,
+    isDisabled: true,
+    linkStatus: 'rejected',
+    purchaseId: disabledPurchaseId,
+    webUrl: disabledWebUrl,
+    originalPurchaseId: origPurchaseId,
+    originalWebUrl: origWebUrl,
+    adminFakePaymentNote: note,
+    adminInteracted: true,
+    adminInterected: true,
+    adminActionAt: doc.adminActionAt || now,
+    rejectedAt: doc.rejectedAt || now,
+  };
+
+  return Model.findOneAndUpdate({ _id: doc._id }, { $set: updateFields }, { new: true });
+}
+
+async function syncRejectedUserWebCollection(authorId, orderDoc, note = DEFAULT_FAKE_PAYMENT_NOTE, now = new Date()) {
+  if (!authorId || !mongoose.Types.ObjectId.isValid(authorId)) return 0;
+
+  const user = await User.findById(authorId);
+  if (!user) return 0;
+
+  const targetIdStr = String(orderDoc._id || '');
+  const origWebUrl = getOriginalWebUrl(orderDoc);
+  const webColl = Array.isArray(user.webCollection) ? user.webCollection : [];
+  let matchedCount = 0;
+
+  for (const item of webColl) {
+    if (String(item.purchasedId || '') === targetIdStr) {
+      if (!item.originalPermanentLink && (item.permanentLink || origWebUrl)) {
+        item.originalPermanentLink = item.permanentLink || origWebUrl;
+      }
+      item.permanentLink = '';
+      item.isFakePaymentProof = true;
+      item.isRejected = true;
+      item.isDisabled = true;
+      item.adminFakePaymentNote = note;
+      item.adminActionAt = item.adminActionAt || now;
+      matchedCount += 1;
+    }
+  }
+
+  if (matchedCount === 0) {
+    webColl.push({
+      purchasedId: orderDoc._id,
+      webName: orderDoc.webName || 'Wish Link Webpage',
+      receiver: orderDoc.receiver || '',
+      price: orderDoc.price || 0,
+      dateOfBuy: orderDoc.date || now,
+      isFakePaymentProof: true,
+      isRejected: true,
+      isDisabled: true,
+      originalPermanentLink: origWebUrl,
+      adminFakePaymentNote: note,
+      adminActionAt: now,
+      permanentLink: '',
+    });
+    matchedCount = 1;
+  }
+
+  user.webCollection = webColl;
+  user.markModified('webCollection');
+  await user.save();
+  return matchedCount;
+}
+
+async function rejectOrderAsFakePayment(rawId, customNote) {
+  const note = String(customNote || '').trim() || DEFAULT_FAKE_PAYMENT_NOTE;
+  const now = new Date();
+  const filter = buildOrderLookupFilter(rawId);
+
+  const [tempMatches, permMatches] = await Promise.all([
+    PurchasedWeb.find(filter),
+    PermanentPurchasedWeb.find(filter),
+  ]);
+
+  if (!tempMatches.length && !permMatches.length) {
+    return null;
+  }
+
+  const updatedOrders = [];
+  const handledAuthors = new Set();
+
+  for (const doc of tempMatches) {
+    const updated = await disableOrderDocWithoutDelete(PurchasedWeb, doc, note, now);
+    if (updated) updatedOrders.push(updated);
+    if (doc.author) {
+      const key = `${doc.author}:${doc._id}`;
+      if (!handledAuthors.has(key)) {
+        handledAuthors.add(key);
+        await syncRejectedUserWebCollection(doc.author, doc, note, now);
+      }
+    }
+  }
+
+  for (const doc of permMatches) {
+    const updated = await disableOrderDocWithoutDelete(PermanentPurchasedWeb, doc, note, now);
+    if (updated) updatedOrders.push(updated);
+    if (doc.author) {
+      const key = `${doc.author}:${doc._id}`;
+      if (!handledAuthors.has(key)) {
+        handledAuthors.add(key);
+        await syncRejectedUserWebCollection(doc.author, doc, note, now);
+      }
+    }
+  }
+
+  return updatedOrders;
+}
+
+export async function disableExistingRejectedOrders() {
+  const now = new Date();
+  let userEntriesDisabled = 0;
+  let tempOrdersDisabled = 0;
+  let permOrdersDisabled = 0;
+
+  const flaggedPurchasedIds = new Set();
+
+  // 1. Scan all users' webCollection for existing fake-payment/rejected records
+  const usersWithFake = await User.find({
+    $or: [
+      { 'webCollection.isFakePaymentProof': true },
+      { 'webCollection.isRejected': true },
+    ],
+  });
+
+  for (const user of usersWithFake) {
+    const webColl = Array.isArray(user.webCollection) ? user.webCollection : [];
+    const userFakeIds = new Set();
+
+    for (const item of webColl) {
+      if (item.isFakePaymentProof || item.isRejected) {
+        const pid = String(item.purchasedId || '').trim();
+        if (pid) {
+          userFakeIds.add(pid);
+          flaggedPurchasedIds.add(pid);
+        }
+      }
+    }
+
+    let userChanged = false;
+    for (const item of webColl) {
+      const pid = String(item.purchasedId || '').trim();
+      const shouldDisable = item.isFakePaymentProof || item.isRejected || (pid && userFakeIds.has(pid));
+      if (!shouldDisable) continue;
+
+      const needsUpdate =
+        item.permanentLink !== '' ||
+        !item.isFakePaymentProof ||
+        !item.isRejected ||
+        !item.isDisabled;
+
+      if (needsUpdate) {
+        if (!item.originalPermanentLink && item.permanentLink) {
+          item.originalPermanentLink = item.permanentLink;
+        }
+        item.permanentLink = '';
+        item.isFakePaymentProof = true;
+        item.isRejected = true;
+        item.isDisabled = true;
+        if (!item.adminFakePaymentNote) item.adminFakePaymentNote = DEFAULT_FAKE_PAYMENT_NOTE;
+        if (!item.adminActionAt) item.adminActionAt = now;
+        userChanged = true;
+        userEntriesDisabled += 1;
+      }
+    }
+
+    if (userChanged) {
+      user.webCollection = webColl;
+      user.markModified('webCollection');
+      await user.save();
+    }
+  }
+
+  // 2. Disable any matching orders still present in PurchasedWeb / PermanentPurchasedWeb
+  const rejectedDbFilter = {
+    $or: [
+      { isFakePaymentProof: true },
+      { isRejected: true },
+      { linkStatus: 'rejected' },
+      { purchaseId: /^REJECTED__/ },
+    ],
+  };
+
+  const [existingTempFlagged, existingPermFlagged] = await Promise.all([
+    PurchasedWeb.find(rejectedDbFilter),
+    PermanentPurchasedWeb.find(rejectedDbFilter),
+  ]);
+
+  const toDisableTemp = new Map();
+  const toDisablePerm = new Map();
+
+  for (const d of existingTempFlagged) toDisableTemp.set(String(d._id), d);
+  for (const d of existingPermFlagged) toDisablePerm.set(String(d._id), d);
+
+  if (flaggedPurchasedIds.size > 0) {
+    const validObjIds = [];
+    const stringIds = [];
+    for (const idStr of flaggedPurchasedIds) {
+      stringIds.push(idStr);
+      if (mongoose.Types.ObjectId.isValid(idStr)) {
+        validObjIds.push(new mongoose.Types.ObjectId(idStr));
+      }
+    }
+
+    const matchByUserHistory = {
+      $or: [
+        ...(validObjIds.length ? [{ _id: { $in: validObjIds } }] : []),
+        { purchaseId: { $in: stringIds } },
+        { originalPurchaseId: { $in: stringIds } },
+      ],
+    };
+
+    const [tempByHistory, permByHistory] = await Promise.all([
+      PurchasedWeb.find(matchByUserHistory),
+      PermanentPurchasedWeb.find(matchByUserHistory),
+    ]);
+
+    for (const d of tempByHistory) toDisableTemp.set(String(d._id), d);
+    for (const d of permByHistory) toDisablePerm.set(String(d._id), d);
+  }
+
+  const needsOrderDisable = (d) =>
+    d.isLive !== false ||
+    !d.isFakePaymentProof ||
+    !d.isRejected ||
+    !d.isDisabled ||
+    d.linkStatus !== 'rejected' ||
+    !String(d.purchaseId || '').startsWith('REJECTED__') ||
+    !isDisabledWebUrl(d.webUrl);
+
+  for (const doc of toDisableTemp.values()) {
+    if (needsOrderDisable(doc)) {
+      await disableOrderDocWithoutDelete(PurchasedWeb, doc, doc.adminFakePaymentNote || DEFAULT_FAKE_PAYMENT_NOTE, now);
+      tempOrdersDisabled += 1;
+    }
+    if (doc.author) {
+      await syncRejectedUserWebCollection(doc.author, doc, doc.adminFakePaymentNote || DEFAULT_FAKE_PAYMENT_NOTE, now);
+    }
+  }
+
+  for (const doc of toDisablePerm.values()) {
+    if (needsOrderDisable(doc)) {
+      await disableOrderDocWithoutDelete(PermanentPurchasedWeb, doc, doc.adminFakePaymentNote || DEFAULT_FAKE_PAYMENT_NOTE, now);
+      permOrdersDisabled += 1;
+    }
+    if (doc.author) {
+      await syncRejectedUserWebCollection(doc.author, doc, doc.adminFakePaymentNote || DEFAULT_FAKE_PAYMENT_NOTE, now);
+    }
+  }
+
+  return {
+    flaggedFromUserHistory: flaggedPurchasedIds.size,
+    userEntriesDisabled,
+    tempOrdersDisabled,
+    permOrdersDisabled,
+    totalOrdersDisabled: tempOrdersDisabled + permOrdersDisabled,
+  };
+}
+
+// Run one-time safe idempotent sweep on startup once MongoDB connects
+let initialRejectedSweepStarted = false;
+function scheduleInitialRejectedSweep() {
+  if (initialRejectedSweepStarted) return;
+  if (mongoose.connection.readyState === 1 && permanentConn.readyState === 1) {
+    initialRejectedSweepStarted = true;
+    disableExistingRejectedOrders()
+      .then((summary) => {
+        console.log('🔒 Existing rejected/fake links sync complete:', summary);
+      })
+      .catch((err) => {
+        console.warn('⚠️ Existing rejected/fake links sync warning:', err.message);
+      });
+  }
+}
+mongoose.connection.on('connected', scheduleInitialRejectedSweep);
+permanentConn.on('connected', scheduleInitialRejectedSweep);
+
+// Admin endpoint to manually disable all existing fake/rejected links without deleting data
+app.post('/api/admin/orders/disable-existing-rejected', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    const summary = await disableExistingRejectedOrders();
+    res.json({
+      success: true,
+      message: `Disabled ${summary.totalOrdersDisabled} order(s) and updated ${summary.userEntriesDisabled} user history record(s). No data was deleted.`,
+      summary,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 async function handleAdminApproveOrder(req, res) {
   try {
     const rawId = req.params.id;
     const filter = buildOrderLookupFilter(rawId);
     const action = String(req.body?.action || req.query?.action || '').trim().toLowerCase();
 
-    let order = await PurchasedWeb.findOne(filter);
-    if (order) {
+    const applyApproveToModel = async (Model, order, labelPrefix) => {
       const targetLiveState =
         action === 'accept' ? true : action === 'disable' ? false : !order.isLive;
 
-      const updatedOrder = await PurchasedWeb.findOneAndUpdate(
-        filter,
-        { $set: { isLive: targetLiveState, adminInteracted: true, adminInterected: true } },
+      const restoredPurchaseId = getOriginalPurchaseId(order);
+      const restoredWebUrl = getOriginalWebUrl(order);
+
+      const updateFields = {
+        isLive: targetLiveState,
+        adminInteracted: true,
+        adminInterected: true,
+        adminActionAt: new Date(),
+      };
+
+      if (targetLiveState) {
+        updateFields.isFakePaymentProof = false;
+        updateFields.isRejected = false;
+        updateFields.isDisabled = false;
+        updateFields.linkStatus = 'live';
+        updateFields.adminFakePaymentNote = '';
+        updateFields.rejectedAt = null;
+        if (restoredPurchaseId) updateFields.purchaseId = restoredPurchaseId;
+        if (restoredWebUrl) updateFields.webUrl = restoredWebUrl;
+      } else {
+        updateFields.isDisabled = true;
+        if (!isOrderRejectedDoc(order)) {
+          updateFields.linkStatus = 'disabled';
+        }
+      }
+
+      const updatedOrder = await Model.findOneAndUpdate(
+        { _id: order._id },
+        { $set: updateFields },
         { new: true }
       );
 
-      if (targetLiveState && order.author) {
-        await User.updateOne(
-          { _id: order.author, 'webCollection.purchasedId': order._id },
-          { $set: { 'webCollection.$.permanentLink': String(order.webUrl || '') } }
-        ).catch(() => {});
+      if (order.author) {
+        if (targetLiveState) {
+          await User.updateOne(
+            { _id: order.author, 'webCollection.purchasedId': order._id },
+            {
+              $set: {
+                'webCollection.$.permanentLink': String(restoredWebUrl || updatedOrder.webUrl || ''),
+                'webCollection.$.isFakePaymentProof': false,
+                'webCollection.$.isRejected': false,
+                'webCollection.$.isDisabled': false,
+                'webCollection.$.adminFakePaymentNote': '',
+              },
+            }
+          ).catch(() => {});
+        } else {
+          await User.updateOne(
+            { _id: order.author, 'webCollection.purchasedId': order._id },
+            {
+              $set: {
+                'webCollection.$.permanentLink': '',
+                'webCollection.$.isDisabled': true,
+              },
+            }
+          ).catch(() => {});
+        }
       }
 
       if (targetLiveState && order.webName) {
@@ -1677,46 +2189,22 @@ async function handleAdminApproveOrder(req, res) {
       return res.json({
         success: true,
         message: targetLiveState
-          ? '✓ Request accepted! Wishing link is now live.'
-          : 'Wish link has been disabled.',
+          ? `✓ ${labelPrefix}Request accepted! Wishing link is now live.`
+          : `${labelPrefix}Wish link has been disabled.`,
         isLive: updatedOrder.isLive,
         adminInteracted: updatedOrder.adminInteracted,
+        order: updatedOrder,
       });
+    };
+
+    const order = await PurchasedWeb.findOne(filter);
+    if (order) {
+      return await applyApproveToModel(PurchasedWeb, order, '');
     }
 
-    let permOrder = await PermanentPurchasedWeb.findOne(filter);
+    const permOrder = await PermanentPurchasedWeb.findOne(filter);
     if (permOrder) {
-      const targetLiveState =
-        action === 'accept' ? true : action === 'disable' ? false : !permOrder.isLive;
-
-      const updatedPermOrder = await PermanentPurchasedWeb.findOneAndUpdate(
-        filter,
-        { $set: { isLive: targetLiveState, adminInteracted: true, adminInterected: true } },
-        { new: true }
-      );
-
-      if (targetLiveState && permOrder.author) {
-        await User.updateOne(
-          { _id: permOrder.author, 'webCollection.purchasedId': permOrder._id },
-          { $set: { 'webCollection.$.permanentLink': String(permOrder.webUrl || '') } }
-        ).catch(() => {});
-      }
-
-      if (targetLiveState && permOrder.webName) {
-        await WebSample.findOneAndUpdate(
-          { webName: permOrder.webName },
-          { $inc: { soldOut: 1 } }
-        ).catch(() => {});
-      }
-
-      return res.json({
-        success: true,
-        message: targetLiveState
-          ? '✓ Permanent request accepted! Wishing link is now live.'
-          : 'Permanent wish link has been disabled.',
-        isLive: updatedPermOrder.isLive,
-        adminInteracted: updatedPermOrder.adminInteracted,
-      });
+      return await applyApproveToModel(PermanentPurchasedWeb, permOrder, 'Permanent ');
     }
 
     res.status(404).json({ success: false, message: 'Order request not found.' });
@@ -1742,14 +2230,43 @@ app.get('/requests/accept/:id', authenticateToken, adminOnly, (req, res) => {
   return handleAdminApproveOrder(req, res);
 });
 
+// Explicit Reject endpoint: NEVER deletes data, only disables the link and marks fake payment proof
+app.post('/api/admin/orders/:id/reject', authenticateToken, adminOnly, async (req, res) => {
+  try {
+    const note = req.body?.note || req.body?.reason || DEFAULT_FAKE_PAYMENT_NOTE;
+    const updatedOrders = await rejectOrderAsFakePayment(req.params.id, note);
+    if (!updatedOrders || updatedOrders.length === 0) {
+      return res.status(404).json({ success: false, message: 'Order not found.' });
+    }
+    res.json({
+      success: true,
+      message: 'Order rejected & link disabled (data preserved safely).',
+      orders: updatedOrders,
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 app.delete('/api/admin/orders/:id', authenticateToken, adminOnly, async (req, res) => {
   try {
     const reason = String(req.query.reason || req.body?.reason || '').trim().toLowerCase();
-    const isFakePayment = reason === 'fake-payment' || reason === 'fake_payment';
+    const isFakePayment = reason === 'fake-payment' || reason === 'fake_payment' || reason === 'reject';
 
-    const filter = mongoose.Types.ObjectId.isValid(req.params.id)
-      ? { $or: [{ purchaseId: req.params.id }, { _id: req.params.id }] }
-      : { purchaseId: req.params.id };
+    // CRITICAL: When rejecting for fake payment, NEVER delete the order data — only disable the link!
+    if (isFakePayment) {
+      const updatedOrders = await rejectOrderAsFakePayment(req.params.id, DEFAULT_FAKE_PAYMENT_NOTE);
+      if (!updatedOrders || updatedOrders.length === 0) {
+        return res.status(404).json({ success: false, message: 'Order not found.' });
+      }
+      return res.json({
+        success: true,
+        message: 'Order rejected & link disabled as Fake Payment Proof (all data preserved).',
+        orders: updatedOrders,
+      });
+    }
+
+    const filter = buildOrderLookupFilter(req.params.id);
 
     let toDelete = await PurchasedWeb.findOne(filter);
     if (!toDelete) {
@@ -1760,34 +2277,12 @@ app.delete('/api/admin/orders/:id', authenticateToken, adminOnly, async (req, re
       return res.status(404).json({ success: false, message: 'Order not found.' });
     }
 
-    if (isFakePayment && toDelete.author) {
-      const fakePaymentNote = 'Fake payment proof submitted. Request was rejected by admin.';
-      await User.updateOne(
-        { _id: toDelete.author },
-        {
-          $push: {
-            webCollection: {
-              purchasedId: toDelete._id,
-              webName: toDelete.webName || 'Wish Link Webpage',
-              receiver: toDelete.receiver || '',
-              price: toDelete.price || 0,
-              dateOfBuy: toDelete.date || new Date(),
-              isFakePaymentProof: true,
-              adminFakePaymentNote: fakePaymentNote,
-              adminActionAt: new Date(),
-              permanentLink: '',
-            },
-          },
-        }
-      );
-    }
-
-    await PurchasedWeb.findOneAndDelete(filter);
-    await PermanentPurchasedWeb.findOneAndDelete(filter);
+    await PurchasedWeb.findOneAndDelete({ _id: toDelete._id });
+    await PermanentPurchasedWeb.findOneAndDelete({ _id: toDelete._id });
 
     res.json({
       success: true,
-      message: isFakePayment ? 'Order rejected & marked as Fake Payment Proof.' : 'Order deleted successfully.',
+      message: 'Order deleted successfully.',
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -2334,10 +2829,16 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Serve static assets from dist directory if available
+// Serve static assets from dist directory if available (never cache index.html / sw.js)
 const distPath = path.join(__dirname, 'dist');
 if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
+  app.use(express.static(distPath, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      }
+    },
+  }));
 }
 
 // Wildcard SPA route handler: redirect non-API GET requests to dist/index.html or home to avoid white screens
@@ -2347,6 +2848,7 @@ app.get('*', (req, res) => {
   }
   const distIndexPath = path.join(__dirname, 'dist', 'index.html');
   if (fs.existsSync(distIndexPath)) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(distIndexPath);
   } else {
     res.redirect('/');

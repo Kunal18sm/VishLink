@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { MessageSquare, Star, CheckCircle2, Send, Heart } from 'lucide-react';
+import { safeParseJsonResponse } from '../utils/safeStorage';
 
 export const FeedbackSection: React.FC = () => {
   const [name, setName] = useState('');
@@ -26,7 +27,7 @@ export const FeedbackSection: React.FC = () => {
         }),
       });
 
-      const data = await res.json();
+      const data = await safeParseJsonResponse(res);
       if (res.ok && data.success) {
         setSubmitted(true);
         setName('');

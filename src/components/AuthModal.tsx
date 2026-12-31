@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Mail, Lock, User, Sparkles, LogIn, UserPlus, Loader2 } from 'lucide-react';
 import { LoadingOverlay } from './LoadingOverlay';
 import { logClientError } from '../utils/errorLogger';
+import { safeSetItem, safeParseJsonResponse } from '../utils/safeStorage';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -21,7 +22,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
 
   // Handle Google OAuth Credential response
   const handleGoogleCallback = async (response: any) => {
-    if (!response || !response.credential) return;
+    if (!response || !response.credential) {
+      setErrorMsg('Google Sign-In did not return credentials. Please try again.');
+      return;
+    }
 
     setLoading(true);
     setErrorMsg('');
@@ -33,28 +37,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         body: JSON.stringify({ credential: response.credential }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      const data = await safeParseJsonResponse(res);
+      if (!res.ok || !data.success || !data.token) {
         throw new Error(data.message || 'Google Login failed.');
       }
 
-      localStorage.setItem('vishlink_token', data.token);
-      localStorage.setItem('vishlink_user', JSON.stringify(data.user));
+      safeSetItem('vishlink_token', data.token);
+      safeSetItem('vishlink_user', JSON.stringify(data.user));
       onSuccess(data.user, data.token);
       onClose();
 
     } catch (err: any) {
-      setErrorMsg(err.message || 'Google Sign In failed.');
+      const msg = err?.message || 'Google Sign In failed.';
+      setErrorMsg(msg);
+      logClientError({ errorMessage: msg, errorType: 'Auth Error', endpoint: '/api/auth/google' });
     } finally {
       setLoading(false);
     }
   };
 
-  // Load Google Identity Services script
+  // Load Google Identity Services script safely (avoid duplicate <script> tags & mobile overflow)
   useEffect(() => {
     if (!isOpen) return;
 
+    let cancelled = false;
+    let pollTimer: number | null = null;
+
     const initializeGoogleScript = () => {
+      if (cancelled) return;
       if ((window as any).google?.accounts?.id) {
         try {
           (window as any).google.accounts.id.initialize({
@@ -65,10 +75,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
           const btnEl = document.getElementById('google-signin-button-div');
           if (btnEl) {
             btnEl.innerHTML = '';
+            const safeWidth = Math.max(220, Math.min(340, (window.innerWidth || 360) - 96));
             (window as any).google.accounts.id.renderButton(btnEl, {
               theme: 'outline',
               size: 'large',
-              width: 340,
+              width: safeWidth,
               text: 'continue_with',
               shape: 'pill',
             });
@@ -79,16 +90,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       }
     };
 
-    if (!(window as any).google?.accounts?.id) {
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      script.onload = initializeGoogleScript;
-      document.head.appendChild(script);
+    if ((window as any).google?.accounts?.id) {
+      setTimeout(initializeGoogleScript, 80);
     } else {
-      setTimeout(initializeGoogleScript, 100);
+      const existingScript = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+      if (existingScript) {
+        let attempts = 0;
+        pollTimer = window.setInterval(() => {
+          if ((window as any).google?.accounts?.id) {
+            if (pollTimer) window.clearInterval(pollTimer);
+            initializeGoogleScript();
+          } else if (++attempts > 40) {
+            if (pollTimer) window.clearInterval(pollTimer);
+          }
+        }, 150);
+      } else {
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.async = true;
+        script.defer = true;
+        script.onload = initializeGoogleScript;
+        document.head.appendChild(script);
+      }
     }
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) window.clearInterval(pollTimer);
+    };
   }, [isOpen, mode]);
 
   if (!isOpen) return null;
@@ -99,10 +128,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
     setLoading(true);
 
     const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+    const trimmedEmail = email.trim();
+    const trimmedUsername = username.trim();
+
+    if (!trimmedEmail || !password || (mode === 'register' && !trimmedUsername)) {
+      setErrorMsg('Please fill in all required fields.');
+      setLoading(false);
+      return;
+    }
+
     const payload =
       mode === 'login'
-        ? { emailOrUsername: email, password }
-        : { email, username, password };
+        ? { emailOrUsername: trimmedEmail, password }
+        : { email: trimmedEmail, username: trimmedUsername, password };
 
     try {
       const res = await fetch(endpoint, {
@@ -111,30 +149,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      const data = await safeParseJsonResponse(res);
+      if (!res.ok || !data.success || !data.token) {
         throw new Error(data.message || 'Authentication failed');
       }
 
-      localStorage.setItem('vishlink_token', data.token);
-      localStorage.setItem('vishlink_user', JSON.stringify(data.user));
+      safeSetItem('vishlink_token', data.token);
+      safeSetItem('vishlink_user', JSON.stringify(data.user));
       onSuccess(data.user, data.token);
       onClose();
 
     } catch (err: any) {
-      setErrorMsg(err.message || 'Something went wrong');
+      setErrorMsg(err?.message || 'Something went wrong. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
   const handleCustomGoogleClick = () => {
-    if ((window as any).google?.accounts?.id) {
-      (window as any).google.accounts.id.prompt();
-    } else {
-      const msg = 'Google Sign-In is initializing. Please try again in a second.';
-      setErrorMsg(msg);
-      logClientError({ errorMessage: msg, errorType: 'Auth Error', email });
+    try {
+      if ((window as any).google?.accounts?.id) {
+        (window as any).google.accounts.id.prompt((notification: any) => {
+          if (notification?.isNotDisplayed?.() || notification?.isSkippedMoment?.()) {
+            setErrorMsg('One Tap is unavailable in this browser. Please click the "Continue with Google" button above.');
+          }
+        });
+      } else {
+        setErrorMsg('Google Sign-In is still loading. Please try again in a second or log in with email.');
+      }
+    } catch {
+      setErrorMsg('Please click the "Continue with Google" button above to sign in.');
     }
   };
 

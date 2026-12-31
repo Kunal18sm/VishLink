@@ -65,6 +65,12 @@ export interface PurchasedOrder {
   themeColor: string;
   totalPrice: number;
   purchaseDate: string;
-  status: 'Active & Ready' | 'Link Generated';
+  status: 'Active & Ready' | 'Link Generated' | 'Fake Payment Rejected' | 'Link Disabled' | string;
   musicTrack?: string;
+  isLive?: boolean;
+  isFakePaymentProof?: boolean;
+  isRejected?: boolean;
+  isDisabled?: boolean;
+  adminFakePaymentNote?: string;
+  originalWebUrl?: string;
 }

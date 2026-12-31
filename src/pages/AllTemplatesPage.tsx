@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   ArrowLeft,
   Sparkles,
@@ -28,6 +28,11 @@ export const AllTemplatesPage: React.FC<AllTemplatesPageProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>(
     initialCategory || 'all'
   );
+  useEffect(() => {
+    if (initialCategory) {
+      setSelectedCategory(initialCategory);
+    }
+  }, [initialCategory]);
   const [searchQuery, setSearchQuery] = useState('');
   const categoryScrollRef = useRef<HTMLDivElement>(null);
 
@@ -60,29 +65,33 @@ export const AllTemplatesPage: React.FC<AllTemplatesPageProps> = ({
     { id: 'christmas', label: 'Christmas' },
   ];
 
-  // Filter templates by category and search
-  const filteredTemplates = templates.filter((template) => {
+  // Filter templates safely by category and search
+  const safeTemplates = Array.isArray(templates) ? templates.filter(Boolean) : [];
+  const filteredTemplates = safeTemplates.filter((template) => {
+    const safeOccasions = Array.isArray(template.occasions) ? template.occasions : [];
+    const safeTitle = String(template.title || '').toLowerCase();
+    const safeDesc = String(template.description || '').toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+
     // Category match
     const matchesCategory =
       selectedCategory === 'all'
         ? true
         : selectedCategory === 'free'
-        ? template.price === 0
-        : template.occasions.some((tag) => {
-            const t = tag.toLowerCase().replace(/[^a-z0-9]/g, '');
+        ? Number(template.price) === 0
+        : safeOccasions.some((tag) => {
+            const t = String(tag || '').toLowerCase().replace(/[^a-z0-9]/g, '');
             const c = selectedCategory.toLowerCase().replace(/[^a-z0-9]/g, '');
-            return t.includes(c) || c.includes(t);
+            return Boolean(c) && (t.includes(c) || c.includes(t));
           });
 
     // Search match
     const matchesSearch =
-      searchQuery.trim() === ''
+      q === ''
         ? true
-        : template.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          template.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          template.occasions.some((tag) =>
-            tag.toLowerCase().includes(searchQuery.toLowerCase())
-          );
+        : safeTitle.includes(q) ||
+          safeDesc.includes(q) ||
+          safeOccasions.some((tag) => String(tag || '').toLowerCase().includes(q));
 
     return matchesCategory && matchesSearch;
   });

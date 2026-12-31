@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Download, Smartphone, Sparkles, X } from 'lucide-react';
+import { safeGetItem, safeSetItem } from '../utils/safeStorage';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -34,14 +35,21 @@ export function PwaInstallPrompt() {
   };
 
   useEffect(() => {
-    setIsStandalone(window.matchMedia('(display-mode: standalone)').matches || (window.navigator as Navigator & { standalone?: boolean }).standalone === true);
+    try {
+      const standalone =
+        (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
+        (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsStandalone(Boolean(standalone));
+    } catch {
+      setIsStandalone(false);
+    }
     const onBeforeInstall = (event: Event) => {
       event.preventDefault();
       const promptEvent = event as BeforeInstallPromptEvent;
       window.deferredPwaPrompt = promptEvent;
       setDeferredPrompt(promptEvent);
       window.dispatchEvent(new Event('pwa-install-available'));
-      const lastDismissed = localStorage.getItem('vishlink_pwa_dismissed');
+      const lastDismissed = safeGetItem('vishlink_pwa_dismissed');
       if (!lastDismissed || Date.now() - Number(lastDismissed) > 12 * 60 * 60 * 1000) setShowPrompt(true);
     };
     const triggerInstall = () => void install();
@@ -55,7 +63,7 @@ export function PwaInstallPrompt() {
 
   const dismiss = () => {
     setShowPrompt(false);
-    localStorage.setItem('vishlink_pwa_dismissed', String(Date.now()));
+    safeSetItem('vishlink_pwa_dismissed', String(Date.now()));
   };
 
   if (isStandalone || !showPrompt || !(deferredPrompt || window.deferredPwaPrompt)) return null;

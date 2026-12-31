@@ -66,6 +66,43 @@ const purchasedWebSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  isFakePaymentProof: {
+    type: Boolean,
+    default: false,
+  },
+  isRejected: {
+    type: Boolean,
+    default: false,
+  },
+  isDisabled: {
+    type: Boolean,
+    default: false,
+  },
+  linkStatus: {
+    type: String,
+    enum: ['pending', 'live', 'disabled', 'rejected'],
+    default: 'pending',
+  },
+  originalPurchaseId: {
+    type: String,
+    default: '',
+  },
+  originalWebUrl: {
+    type: String,
+    default: '',
+  },
+  adminFakePaymentNote: {
+    type: String,
+    default: '',
+  },
+  adminActionAt: {
+    type: Date,
+    default: null,
+  },
+  rejectedAt: {
+    type: Date,
+    default: null,
+  },
   adminInteracted: {
     type: Boolean,
     default: false,
@@ -89,10 +126,12 @@ const purchasedWebSchema = new mongoose.Schema({
 }, { strict: false });
 
 purchasedWebSchema.index({ purchaseId: 1 });
+purchasedWebSchema.index({ originalPurchaseId: 1 });
 purchasedWebSchema.index({ author: 1, date: -1 });
 purchasedWebSchema.index({ adminInteracted: 1, _id: -1 });
 purchasedWebSchema.index({ adminInterected: 1, _id: -1 });
 purchasedWebSchema.index({ isLive: 1, _id: -1 });
+purchasedWebSchema.index({ isFakePaymentProof: 1, isRejected: 1 });
 purchasedWebSchema.index({ date: 1, isTemporary: 1 });
 purchasedWebSchema.index({ expiresAt: 1, isLive: 1 });
 

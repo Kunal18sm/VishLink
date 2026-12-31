@@ -25,6 +25,11 @@ const userSchema = new mongoose.Schema({
     type: String,
     default: '',
   },
+  role: {
+    type: String,
+    enum: ['user', 'admin'],
+    default: 'user',
+  },
   isAdmin: {
     type: Boolean,
     default: false,
@@ -54,7 +59,7 @@ const userSchema = new mongoose.Schema({
       price: { type: Number, default: 0 },
       purchaseMode: {
         type: String,
-        enum: ['upi', 'coins'],
+        enum: ['upi', 'coins', 'razorpay'],
         default: 'upi',
       },
       paidCredits: {
@@ -68,6 +73,18 @@ const userSchema = new mongoose.Schema({
       isFakePaymentProof: {
         type: Boolean,
         default: false,
+      },
+      isRejected: {
+        type: Boolean,
+        default: false,
+      },
+      isDisabled: {
+        type: Boolean,
+        default: false,
+      },
+      originalPermanentLink: {
+        type: String,
+        default: '',
       },
       adminFakePaymentNote: {
         type: String,

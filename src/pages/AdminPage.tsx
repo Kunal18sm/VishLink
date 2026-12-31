@@ -80,6 +80,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
     | 'orders-permanent'
     | 'orders-live'
     | 'orders-permanent-live'
+    | 'orders-rejected'
     | 'orders-expired'
     | 'users'
     | 'templates'
@@ -176,8 +177,26 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
     return '';
   };
 
+  const isOrderRejected = (o: any): boolean => {
+    if (!o) return false;
+    return Boolean(
+      o.isFakePaymentProof ||
+      o.isRejected ||
+      o.linkStatus === 'rejected' ||
+      String(o.purchaseId || '').startsWith('REJECTED__') ||
+      String(o.webUrl || '').startsWith('disabled://') ||
+      (o.status && (o.status.toLowerCase().includes('fake') || o.status.toLowerCase().includes('rejected')))
+    );
+  };
+
+  const getDisplayOrderId = (o: any): string => {
+    if (!o) return '';
+    return String(o.originalPurchaseId || o.purchaseId || o.id || o._id || '').replace(/^REJECTED__/, '');
+  };
+
   const isOrderPending = (o: any): boolean => {
     if (!o) return false;
+    if (isOrderRejected(o)) return false;
     if (o.adminInteracted === false || o.adminInterected === false) return true;
     if (o.isLive === false || o.isLive === 'false') return true;
     if (o.status && (o.status.includes('Pending') || o.status.includes('Processing'))) return true;
@@ -876,25 +895,59 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
   const handleDeleteFakePayment = async (orderId: string) => {
     if (
       !window.confirm(
-        `Are you sure you want to REJECT & DELETE this order for FAKE PAYMENT PROOF?\nThis will remove the active request and log a Fake Payment rejection notice in user history.`
+        `Are you sure you want to REJECT this order for FAKE PAYMENT PROOF?\n\nAll order data will be preserved (NOT deleted), the request will be moved to Rejected / Fake, and the wishing link will stop working.`
       )
     )
       return;
     const token = localStorage.getItem('vishlink_token');
 
     try {
-      const res = await fetch(`/api/admin/orders/${orderId}?reason=fake-payment`, {
-        method: 'DELETE',
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/reject`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          note: 'Fake payment proof submitted. Request was rejected by admin.',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAdminMsg('Order rejected & link disabled (data preserved safely).');
+        fetchAdminData();
+        setTimeout(() => setAdminMsg(''), 4000);
+      } else {
+        alert(data.message || 'Failed to reject order');
+      }
+    } catch (err: any) {
+      alert(err.message || 'Failed to reject order');
+    }
+  };
+
+  const handleDisableExistingRejected = async () => {
+    if (
+      !window.confirm(
+        `Scan and disable ALL existing fake/rejected links in database?\n\nNo data will be deleted. Existing rejected orders & duplicate user history links will be safely disabled.`
+      )
+    )
+      return;
+    const token = localStorage.getItem('vishlink_token');
+    try {
+      const res = await fetch('/api/admin/orders/disable-existing-rejected', {
+        method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setAdminMsg('Order rejected & marked as Fake Payment Proof!');
+        setAdminMsg(data.message || 'All existing fake/rejected links disabled safely!');
         fetchAdminData();
-        setTimeout(() => setAdminMsg(''), 3000);
+        setTimeout(() => setAdminMsg(''), 5000);
+      } else {
+        alert(data.message || 'Failed to disable existing rejected links');
       }
     } catch (err: any) {
-      alert(err.message || 'Failed to reject order');
+      alert(err.message || 'Failed to disable existing rejected links');
     }
   };
 
@@ -1077,28 +1130,32 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
 
   // Filtered Orders logic
   const filteredOrders = orders.filter((o) => {
+    const isRejected = isOrderRejected(o);
     const isPending = isOrderPending(o);
     const isPerm = o.isTemporary === false || o.dbType === 'Permanent DB';
-    const isLive = o.isLive === true || o.isLive === 'true';
+    const isLive = (o.isLive === true || o.isLive === 'true') && !isRejected;
     const isExpired = o.isExpired || (o.expiresAt && new Date(o.expiresAt) <= new Date());
 
+    if (activeTab === 'orders-rejected') {
+      return isRejected;
+    }
     if (activeTab === 'orders-pending') {
-      return isPending && !isExpired;
+      return isPending && !isRejected && !isExpired;
     }
     if (activeTab === 'orders-temp') {
-      return !isPerm && isPending && !isExpired;
+      return !isPerm && isPending && !isRejected && !isExpired;
     }
     if (activeTab === 'orders-permanent') {
-      return isPerm && isPending && !isExpired;
+      return isPerm && isPending && !isRejected && !isExpired;
     }
     if (activeTab === 'orders-live') {
-      return isLive && !isExpired;
+      return isLive && !isRejected && !isExpired;
     }
     if (activeTab === 'orders-permanent-live') {
-      return isPerm && isLive && !isExpired;
+      return isPerm && isLive && !isRejected && !isExpired;
     }
     if (activeTab === 'orders-expired') {
-      return isExpired;
+      return isExpired && !isRejected;
     }
     return true; // 'orders-all'
   });
@@ -2317,6 +2374,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                     ? 'All Active Live Links'
                     : activeTab === 'orders-permanent-live'
                     ? 'Permanent Live Links'
+                    : activeTab === 'orders-rejected'
+                    ? 'Rejected / Fake Payment Links'
                     : activeTab === 'orders-expired'
                     ? 'Expired Wish Links'
                     : 'All Purchased Orders History'}
@@ -2403,7 +2462,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>All Live Links</span>
                 <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                  {orders.filter((o) => o.isLive).length}
+                  {orders.filter((o) => o.isLive && !isOrderRejected(o)).length}
                 </span>
               </button>
 
@@ -2414,6 +2473,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                 }`}
               >
                 Permanent Live
+              </button>
+
+              <button
+                onClick={() => setActiveTab('orders-rejected')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition flex items-center gap-1.5 ${
+                  activeTab === 'orders-rejected'
+                    ? 'bg-red-600 text-white font-black shadow-md'
+                    : 'bg-red-500/10 text-red-300 border border-red-500/20 hover:bg-red-500/20'
+                }`}
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Rejected / Fake</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-red-500/20 text-red-200 text-[10px] font-bold">
+                  {orders.filter(isOrderRejected).length}
+                </span>
               </button>
 
               <button
@@ -2433,6 +2507,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
               >
                 All History ({orders.length})
               </button>
+
+              <button
+                type="button"
+                onClick={handleDisableExistingRejected}
+                className="ml-auto px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 flex items-center gap-1.5"
+                title="Scan database and disable all previously rejected/fake links without deleting any data"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Sync &amp; Disable Existing Fake Links</span>
+              </button>
             </div>
 
             {/* CARD VIEW (DEFAULT - MATCHING REFERENCE WISHLINK PROJECT) */}
@@ -2449,10 +2533,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                     </p>
                   </div>
                 ) : (
-                  filteredOrders.map((o) => (
+                  filteredOrders.map((o) => {
+                    const rejected = isOrderRejected(o);
+                    const displayId = getDisplayOrderId(o);
+                    const hasActiveUrl = !rejected && Boolean(o.wishingUrl || o.webUrl) && !String(o.wishingUrl || o.webUrl).startsWith('disabled://');
+                    return (
                     <div
-                      key={o.purchaseId || o._id}
-                      className="group bg-slate-900/80 backdrop-blur-md border border-slate-800 hover:border-indigo-500/40 rounded-3xl p-5 sm:p-6 shadow-xl flex flex-col lg:flex-row items-center gap-6 transition-all duration-200"
+                      key={o._id || o.purchaseId}
+                      className={`group bg-slate-900/80 backdrop-blur-md border rounded-3xl p-5 sm:p-6 shadow-xl flex flex-col lg:flex-row items-center gap-6 transition-all duration-200 ${
+                        rejected ? 'border-red-500/40 bg-red-950/10' : 'border-slate-800 hover:border-indigo-500/40'
+                      }`}
                     >
                       {/* Left: User / Template details */}
                       <div className="flex items-center gap-4 w-full lg:w-1/3">
@@ -2473,12 +2563,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                             </h3>
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${
-                                o.isLive
+                                rejected
+                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : o.isLive
                                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
                                   : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                               }`}
                             >
-                              {o.isLive ? '🟢 Live Active' : '⏳ Pending'}
+                              {rejected ? '🚫 Rejected (Fake)' : o.isLive ? '🟢 Live Active' : '⏳ Pending'}
                             </span>
                           </div>
 
@@ -2502,9 +2594,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                           </div>
 
                           <p className="text-[10px] text-slate-500 pt-0.5 font-mono">
-                            ID: <span className="text-slate-400">{o.purchaseId || o.id}</span>
+                            ID: <span className="text-slate-400">{displayId}</span>
                             {o.date && <span> • {new Date(o.date).toLocaleDateString()}</span>}
                           </p>
+                          {rejected && (
+                            <p className="text-[10px] text-red-300/90 font-medium">
+                              Link disabled (data saved safely)
+                            </p>
+                          )}
                         </div>
                       </div>
 
@@ -2557,34 +2654,47 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
 
                       {/* Right: Big Prominent Action Buttons */}
                       <div className="w-full lg:w-1/3 flex flex-col gap-2.5 justify-center">
-                        {/* ACCEPT BUTTON - PROMINENT & HIGH-VISIBILITY */}
+                        {/* ACCEPT / RESTORE BUTTON - PROMINENT & HIGH-VISIBILITY */}
                         <button
                           type="button"
-                          onClick={() => handleToggleLiveOrder(o.purchaseId || o._id, o.isLive ? 'disable' : 'accept')}
+                          onClick={() => handleToggleLiveOrder(o._id || o.purchaseId, o.isLive && !rejected ? 'disable' : 'accept')}
                           className={`w-full py-3.5 px-4 rounded-2xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer ${
-                            o.isLive
+                            o.isLive && !rejected
                               ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500 hover:text-slate-950'
                               : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-950/60 hover:scale-[1.01]'
                           }`}
                         >
                           <Check className="w-4 h-4" />
-                          <span>{o.isLive ? 'Disable Link (Currently Live)' : '✓ Accept Request & Make Live'}</span>
+                          <span>
+                            {rejected
+                              ? 'Restore & Make Live'
+                              : o.isLive
+                              ? 'Disable Link (Currently Live)'
+                              : '✓ Accept Request & Make Live'}
+                          </span>
                         </button>
 
                         <div className="flex gap-2 w-full">
-                          <a
-                            href={o.wishingUrl || o.webUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="flex-1 py-2.5 px-3 text-center rounded-xl bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 hover:bg-indigo-600 hover:text-white transition font-bold text-xs flex items-center justify-center gap-1.5"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>Visit Link</span>
-                          </a>
+                          {hasActiveUrl ? (
+                            <a
+                              href={o.wishingUrl || o.webUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="flex-1 py-2.5 px-3 text-center rounded-xl bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 hover:bg-indigo-600 hover:text-white transition font-bold text-xs flex items-center justify-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Visit Link</span>
+                            </a>
+                          ) : (
+                            <span className="flex-1 py-2.5 px-3 text-center rounded-xl bg-slate-800/80 text-slate-500 border border-slate-700 font-bold text-xs flex items-center justify-center gap-1.5">
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Link Disabled</span>
+                            </span>
+                          )}
 
                           <button
                             type="button"
-                            onClick={() => handleDeleteOrder(o.purchaseId || o._id)}
+                            onClick={() => handleDeleteOrder(o._id || o.purchaseId)}
                             className="flex-1 py-2.5 px-3 text-center rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20 hover:bg-rose-600 hover:text-white transition font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2592,18 +2702,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                           </button>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFakePayment(o.purchaseId || o._id)}
-                          className="w-full py-2 px-3 rounded-xl bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500 hover:text-slate-950 transition font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
-                          title="Reject request and notify user of fake payment screenshot"
-                        >
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                          <span>Reject: Fake Payment Proof</span>
-                        </button>
+                        {!rejected && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFakePayment(o._id || o.purchaseId)}
+                            className="w-full py-2 px-3 rounded-xl bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500 hover:text-slate-950 transition font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                            title="Reject request & disable link without deleting data"
+                          >
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Reject: Fake Payment (Keep Data)</span>
+                          </button>
+                        )}
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             ) : (
@@ -2623,11 +2736,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/80">
-                      {filteredOrders.map((o) => (
-                        <tr key={o.purchaseId || o._id} className="hover:bg-slate-800/50 transition">
+                      {filteredOrders.map((o) => {
+                        const rejected = isOrderRejected(o);
+                        const displayId = getDisplayOrderId(o);
+                        const hasActiveUrl = !rejected && Boolean(o.wishingUrl || o.webUrl) && !String(o.wishingUrl || o.webUrl).startsWith('disabled://');
+                        return (
+                        <tr key={o._id || o.purchaseId} className="hover:bg-slate-800/50 transition">
                           <td className="py-3.5 px-4">
                             <span className="font-mono font-bold text-white block">
-                              {o.purchaseId || o.id}
+                              {displayId}
                             </span>
                             <span className="text-[10px] text-slate-500">{o.date || o.purchaseDate}</span>
                           </td>
@@ -2638,14 +2755,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                           </td>
 
                           <td className="py-3.5 px-4 max-w-[200px] truncate">
-                            <a
-                              href={o.wishingUrl || o.webUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono text-emerald-400 hover:underline text-[11px] truncate block"
-                            >
-                              {o.wishingUrl || o.webUrl}
-                            </a>
+                            {hasActiveUrl ? (
+                              <a
+                                href={o.wishingUrl || o.webUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono text-emerald-400 hover:underline text-[11px] truncate block"
+                              >
+                                {o.wishingUrl || o.webUrl}
+                              </a>
+                            ) : (
+                              <span className="font-mono text-red-400/80 text-[11px]">
+                                Disabled (Fake/Rejected)
+                              </span>
+                            )}
                           </td>
 
                           <td className="py-3.5 px-4">
@@ -2673,41 +2796,46 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                           <td className="py-3.5 px-4">
                             <span
                               className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                                o.isLive
+                                rejected
+                                  ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                                  : o.isLive
                                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
                                   : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                               }`}
                             >
-                              {o.isLive ? '🟢 Live Active' : '⏳ Pending'}
+                              {rejected ? '🚫 Rejected (Fake)' : o.isLive ? '🟢 Live Active' : '⏳ Pending'}
                             </span>
                           </td>
 
                           <td className="py-3.5 px-4 text-right space-x-1.5 whitespace-nowrap">
                             <button
-                              onClick={() => handleToggleLiveOrder(o.purchaseId || o._id, o.isLive ? 'disable' : 'accept')}
+                              onClick={() => handleToggleLiveOrder(o._id || o.purchaseId, o.isLive && !rejected ? 'disable' : 'accept')}
                               className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition cursor-pointer"
                             >
-                              {o.isLive ? 'Disable' : '✓ Accept'}
+                              {rejected ? 'Restore' : o.isLive ? 'Disable' : '✓ Accept'}
                             </button>
 
                             <button
-                              onClick={() => handleDeleteOrder(o.purchaseId || o._id)}
+                              onClick={() => handleDeleteOrder(o._id || o.purchaseId)}
                               className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition cursor-pointer"
                               title="Delete Normal"
                             >
                               Delete
                             </button>
 
-                            <button
-                              onClick={() => handleDeleteFakePayment(o.purchaseId || o._id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs border border-red-500/30 transition cursor-pointer"
-                              title="Reject & Mark as Fake Payment Proof"
-                            >
-                              Fake Proof Delete
-                            </button>
+                            {!rejected && (
+                              <button
+                                onClick={() => handleDeleteFakePayment(o._id || o.purchaseId)}
+                                className="px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-xs border border-red-500/30 transition cursor-pointer"
+                                title="Reject & disable link (data preserved)"
+                              >
+                                Reject Fake
+                              </button>
+                            )}
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -3737,22 +3865,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                         {userProfileTab === 'orders' ? (
                           userProfileData.orders?.length > 0 ? (
                             <div className="space-y-2.5">
-                              {userProfileData.orders.map((ord: any) => (
+                              {userProfileData.orders.map((ord: any) => {
+                                const ordRejected = isOrderRejected(ord);
+                                const ordDisplayId = getDisplayOrderId(ord);
+                                const ordHasUrl = !ordRejected && Boolean(ord.webUrl) && !String(ord.webUrl).startsWith('disabled://');
+                                return (
                                 <div
                                   key={ord._id || ord.purchaseId}
-                                  className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                                  className={`p-3.5 rounded-2xl bg-slate-950 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                                    ordRejected ? 'border-red-500/40' : 'border-slate-800'
+                                  }`}
                                 >
                                   <div className="space-y-1 min-w-0">
                                     <div className="flex items-center gap-2">
                                       <span className="font-bold text-white truncate">{ord.webName}</span>
                                       <span
                                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                          ord.isLive
+                                          ordRejected
+                                            ? 'bg-red-500/20 text-red-300'
+                                            : ord.isLive
                                             ? 'bg-emerald-500/20 text-emerald-300'
                                             : 'bg-amber-500/20 text-amber-300'
                                         }`}
                                       >
-                                        {ord.isLive ? 'Live' : 'Pending'}
+                                        {ordRejected ? 'Rejected (Fake)' : ord.isLive ? 'Live' : 'Pending'}
                                       </span>
                                       <span className="text-[10px] text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
                                         {ord.dbType || (ord.isTemporary === false ? 'Permanent' : 'Temporary')}
@@ -3766,7 +3902,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                                       </span>
                                     </p>
                                     <p className="text-[10px] font-mono text-slate-500">
-                                      ID: {ord.purchaseId} • {ord.date ? new Date(ord.date).toLocaleString() : ''}
+                                      ID: {ordDisplayId} • {ord.date ? new Date(ord.date).toLocaleString() : ''}
                                     </p>
                                   </div>
 
@@ -3780,7 +3916,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                                         Proof
                                       </button>
                                     )}
-                                    {ord.webUrl && (
+                                    {ordHasUrl ? (
                                       <a
                                         href={ord.webUrl}
                                         target="_blank"
@@ -3790,10 +3926,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onBack }) => {
                                         <ExternalLink className="w-3 h-3" />
                                         <span>Open Link</span>
                                       </a>
+                                    ) : (
+                                      <span className="px-3 py-1.5 rounded-xl bg-red-500/10 text-red-300 text-[11px] font-bold inline-flex items-center gap-1">
+                                        <Lock className="w-3 h-3" />
+                                        <span>Disabled</span>
+                                      </span>
                                     )}
                                   </div>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           ) : (
                             <p className="text-xs text-slate-500 py-6 text-center bg-slate-950/60 rounded-2xl border border-slate-800">

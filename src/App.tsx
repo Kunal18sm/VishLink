@@ -28,6 +28,7 @@ import { AdminPage } from './pages/AdminPage';
 
 import { TEMPLATES } from './data/mockData';
 import { TemplateItem, PurchasedOrder } from './types';
+import { safeGetItem, safeSetItem, safeRemoveItem, safeParseJsonResponse } from './utils/safeStorage';
 
 export type PageType =
   | 'home'
@@ -93,75 +94,180 @@ export default function App() {
     return 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&q=80&w=800';
   };
 
-  // Fetch Live Templates from Backend MongoDB API (/api/templates)
+  // Handle deep-link URL paths & ?page= query params on initial load (e.g. /category/all, /?page=admin)
   useEffect(() => {
-    fetch('/api/templates')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success && data.templates && data.templates.length > 0) {
-          const mapped: TemplateItem[] = data.templates.map((t: any) => ({
-            id: t._id || t.id,
-            title: t.webName || 'Wishing Template',
-            price: typeof t.priceForTemporary === 'number' ? t.priceForTemporary : 0,
-            originalPrice: typeof t.priceForPermanent === 'number' ? t.priceForPermanent : 399,
-            image: getTemplateImageUrl(t),
-            description: t.description || 'Custom interactive wishing webpage',
-            occasions: t.tags && t.tags.length > 0 ? t.tags : ['birthday', 'all'],
-            rating: 4.9,
-            reviewsCount: t.soldOut || 42,
-            includes: ['Interactive Web Page', 'Custom Photos', 'Music Track', 'Custom Wish Message'],
-            customizableFields: ['Recipient Name', 'Sender Name', 'Special Message', 'Uploaded Photos'],
-            previewUrl: t.webUrl,
-            imageNeeded: typeof t.imageNeeded === 'number' ? t.imageNeeded : 5,
-            badge: t.priority > 5 ? 'Top Rated' : undefined,
-          }));
-          setTemplates(mapped);
-        }
-      })
-      .catch((err) => {
-        console.error('Could not load live templates from backend:', err);
-      });
+    try {
+      const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+      const params = new URLSearchParams(window.location.search || '');
+      const queryPage = (params.get('page') || '').toLowerCase();
+
+      if (path.startsWith('/category/')) {
+        const cat = decodeURIComponent(path.replace('/category/', '').trim());
+        setSelectedOccasion(cat || 'all');
+        setCurrentPage('all-templates');
+      } else if (path === '/templates' || path === '/all-templates' || queryPage === 'all-templates') {
+        setCurrentPage('all-templates');
+      } else if (path === '/profile' || queryPage === 'profile') {
+        setCurrentPage('profile');
+      } else if (path === '/admin' || queryPage === 'admin') {
+        setCurrentPage('admin');
+      } else if (path === '/chat' || path === '/ai-chat' || queryPage === 'ai-chat') {
+        setCurrentPage('ai-chat');
+      } else if (path === '/about' || queryPage === 'about') {
+        setCurrentPage('about');
+      } else if (path === '/contact' || queryPage === 'contact') {
+        setCurrentPage('contact');
+      } else if (path === '/terms' || queryPage === 'terms') {
+        setCurrentPage('terms');
+      } else if (path === '/faqs' || queryPage === 'faqs') {
+        setCurrentPage('faqs');
+      } else if (path === '/validity' || queryPage === 'validity') {
+        setCurrentPage('validity');
+      }
+    } catch {
+      // Ignore malformed URLs safely
+    }
   }, []);
 
-  // Load User & Selected Template from LocalStorage immediately to prevent white screens on refresh
+  // Fetch Live Templates from Backend MongoDB API (/api/templates) with cache + retry for Render cold starts
   useEffect(() => {
-    const cachedUser = localStorage.getItem('vishlink_user');
+    let isCancelled = false;
+
+    // 1. Show cached real templates immediately while refreshing from server
+    const cachedTemplatesRaw = safeGetItem('vishlink_cached_templates');
+    if (cachedTemplatesRaw) {
+      try {
+        const cachedList = JSON.parse(cachedTemplatesRaw);
+        if (Array.isArray(cachedList) && cachedList.length > 0) {
+          setTemplates(cachedList);
+        }
+      } catch {
+        safeRemoveItem('vishlink_cached_templates');
+      }
+    }
+
+    const mapTemplates = (rawList: any[]): TemplateItem[] =>
+      rawList
+        .filter((t: any) => t && typeof t === 'object')
+        .map((t: any, idx: number) => {
+          const rawTags = Array.isArray(t.tags)
+            ? t.tags.map((tag: any) => String(tag || '').trim()).filter(Boolean)
+            : typeof t.tags === 'string' && t.tags.trim()
+            ? t.tags.split(',').map((s: string) => s.trim()).filter(Boolean)
+            : [];
+          return {
+            id: String(t._id || t.id || `tpl-${idx}`),
+            title: String(t.webName || 'Wishing Template'),
+            price: typeof t.priceForTemporary === 'number' && !Number.isNaN(t.priceForTemporary) ? t.priceForTemporary : Number(t.priceForTemporary) || 0,
+            originalPrice: typeof t.priceForPermanent === 'number' && !Number.isNaN(t.priceForPermanent) ? t.priceForPermanent : Number(t.priceForPermanent) || 399,
+            image: getTemplateImageUrl(t),
+            description: String(t.description || 'Custom interactive wishing webpage'),
+            occasions: rawTags.length > 0 ? rawTags : ['birthday', 'all'],
+            rating: 4.9,
+            reviewsCount: Number(t.soldOut) || 42,
+            includes: ['Interactive Web Page', 'Custom Photos', 'Music Track', 'Custom Wish Message'],
+            customizableFields: ['Recipient Name', 'Sender Name', 'Special Message', 'Uploaded Photos'],
+            previewUrl: typeof t.webUrl === 'string' ? t.webUrl : undefined,
+            imageNeeded: typeof t.imageNeeded === 'number' && !Number.isNaN(t.imageNeeded) ? t.imageNeeded : 5,
+            badge: Number(t.priority) > 5 ? 'Top Rated' : undefined,
+          };
+        });
+
+    const loadTemplatesWithRetry = async () => {
+      const delays = [0, 2500, 5000];
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (isCancelled) return;
+        if (delays[attempt] > 0) {
+          await new Promise((r) => setTimeout(r, delays[attempt]));
+        }
+        if (isCancelled) return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+        try {
+          const res = await fetch('/api/templates');
+          if (!res.ok) {
+            // Retry on Render cold-start / proxy errors
+            if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < delays.length - 1) {
+              continue;
+            }
+            return;
+          }
+          const data = await safeParseJsonResponse(res);
+          if (data && data.success && Array.isArray(data.templates) && data.templates.length > 0) {
+            const mapped = mapTemplates(data.templates);
+            if (!isCancelled && mapped.length > 0) {
+              setTemplates(mapped);
+              safeSetItem('vishlink_cached_templates', JSON.stringify(mapped));
+            }
+            return;
+          }
+          return;
+        } catch (err) {
+          if (attempt === delays.length - 1) {
+            console.warn('Could not load live templates after retries:', err);
+          }
+        }
+      }
+    };
+
+    loadTemplatesWithRetry();
+    return () => {
+      isCancelled = true;
+    };
+  }, []);
+
+  // Load User & Selected Template from LocalStorage safely to prevent white screens on refresh / WebViews
+  useEffect(() => {
+    const cachedUser = safeGetItem('vishlink_user');
     if (cachedUser) {
       try {
-        setCurrentUser(JSON.parse(cachedUser));
+        const parsedUser = JSON.parse(cachedUser);
+        if (parsedUser && typeof parsedUser === 'object') {
+          setCurrentUser(parsedUser);
+        }
       } catch (e) {
         console.warn('User cache parse error:', e);
+        safeRemoveItem('vishlink_user');
       }
     }
 
-    const cachedTemplate = localStorage.getItem('vishlink_selected_template');
+    const cachedTemplate = safeGetItem('vishlink_selected_template');
     if (cachedTemplate) {
       try {
-        setSelectedTemplateForCustomize(JSON.parse(cachedTemplate));
+        const parsedTpl = JSON.parse(cachedTemplate);
+        if (parsedTpl && typeof parsedTpl === 'object' && parsedTpl.id && parsedTpl.title) {
+          setSelectedTemplateForCustomize({
+            ...parsedTpl,
+            occasions: Array.isArray(parsedTpl.occasions) ? parsedTpl.occasions : ['all'],
+            includes: Array.isArray(parsedTpl.includes) ? parsedTpl.includes : [],
+            customizableFields: Array.isArray(parsedTpl.customizableFields) ? parsedTpl.customizableFields : [],
+          });
+        }
       } catch (e) {
         console.warn('Template cache parse error:', e);
+        safeRemoveItem('vishlink_selected_template');
       }
     }
 
-    const token = localStorage.getItem('vishlink_token');
+    const token = safeGetItem('vishlink_token');
     if (token) {
       fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${token}` },
       })
-        .then((res) => {
+        .then(async (res) => {
           if (res.status === 401 || res.status === 403) {
-            // Token expired or invalid
-            localStorage.removeItem('vishlink_token');
-            localStorage.removeItem('vishlink_user');
+            safeRemoveItem('vishlink_token');
+            safeRemoveItem('vishlink_user');
             setCurrentUser(null);
             return null;
           }
-          return res.json();
+          if (!res.ok) return null;
+          return safeParseJsonResponse(res);
         })
         .then((data) => {
           if (data && data.success && data.user) {
             setCurrentUser(data.user);
-            localStorage.setItem('vishlink_user', JSON.stringify(data.user));
+            safeSetItem('vishlink_user', JSON.stringify(data.user));
           }
         })
         .catch((err) => {
@@ -198,11 +304,7 @@ export default function App() {
 
   const handleOpenCustomize = (template: TemplateItem) => {
     setSelectedTemplateForCustomize(template);
-    try {
-      localStorage.setItem('vishlink_selected_template', JSON.stringify(template));
-    } catch (e) {
-      console.warn('Could not cache template:', e);
-    }
+    safeSetItem('vishlink_selected_template', JSON.stringify(template));
     navigateToPage('customize');
   };
 

@@ -380,16 +380,36 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredOrders.map((order, idx) => (
+              {filteredOrders.map((order, idx) => {
+                const isOrderBlocked = Boolean(
+                  order.isFakePaymentProof ||
+                  order.isRejected ||
+                  order.isDisabled ||
+                  (order.status && String(order.status).toLowerCase().includes('fake')) ||
+                  (order.status && String(order.status).toLowerCase().includes('rejected'))
+                );
+                const hasUsableLink = !isOrderBlocked && Boolean(order.wishingUrl) && !String(order.wishingUrl).startsWith('disabled://');
+                return (
                 <div
                   key={`${profileTab}-${order.id || order.wishingUrl || idx}-${idx}`}
-                  className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-xs hover:border-rose-200 transition-all space-y-3"
+                  className={`bg-white rounded-2xl border p-4 shadow-xs transition-all space-y-3 ${
+                    isOrderBlocked
+                      ? 'border-red-200 bg-red-50/30'
+                      : 'border-slate-200/90 hover:border-rose-200'
+                  }`}
                 >
                   {/* Top Row: Title + Date / Price */}
                   <div className="flex items-center justify-between gap-2">
-                    <h4 className="font-bold text-slate-900 text-sm sm:text-base truncate">
-                      {(order as any).templateName || (order as any).webName || order.template?.title || 'Wishing Website'}
-                    </h4>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h4 className="font-bold text-slate-900 text-sm sm:text-base truncate">
+                        {(order as any).templateName || (order as any).webName || order.template?.title || 'Wishing Website'}
+                      </h4>
+                      {isOrderBlocked && (
+                        <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200">
+                          Rejected / Disabled
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2 text-xs font-semibold shrink-0">
                       <span className="text-slate-800 font-bold">
                         {order.totalPrice === 0 ? 'FREE' : `₹${order.totalPrice}`}
@@ -401,7 +421,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     </div>
                   </div>
 
-                  {/* Compact Link Row with small Copy & Open icons right beside it */}
+                  {/* Link Row OR Disabled Rejection Notice */}
+                  {isOrderBlocked ? (
+                    <div className="flex items-start gap-2.5 px-3 py-2.5 bg-red-50 rounded-xl border border-red-200 text-red-700">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+                      <div className="text-xs leading-relaxed">
+                        <span className="font-bold block">Link Disabled by Admin</span>
+                        <span>
+                          {order.adminFakePaymentNote || 'Fake payment proof submitted. Request was rejected by admin and this link is no longer active.'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : hasUsableLink ? (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 rounded-xl border border-slate-200/80">
                     <a
                       href={order.wishingUrl}
@@ -444,17 +475,28 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       </a>
                     </div>
                   </div>
+                  ) : (
+                    <div className="px-3 py-2 bg-amber-50 rounded-xl border border-amber-200 text-amber-700 text-xs font-semibold">
+                      {order.status || 'Processing — Link not active yet'}
+                    </div>
+                  )}
 
                   {/* Action Buttons Row */}
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleWhatsAppShare(order)}
-                      className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-1.5 px-3 rounded-xl shadow-2xs transition cursor-pointer"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </button>
+                    {hasUsableLink ? (
+                      <button
+                        type="button"
+                        onClick={() => handleWhatsAppShare(order)}
+                        className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-1.5 px-3 rounded-xl shadow-2xs transition cursor-pointer"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>WhatsApp</span>
+                      </button>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        {isOrderBlocked ? 'Sharing disabled' : 'Pending verification'}
+                      </span>
+                    )}
 
                     <button
                       type="button"
@@ -466,7 +508,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           );
         })()}
@@ -604,7 +647,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </button>
             </div>
 
-            {/* Live Link URL Box */}
+            {/* Live Link URL Box OR Disabled Notice */}
+            {viewingDetailsOrder.isFakePaymentProof || viewingDetailsOrder.isRejected || viewingDetailsOrder.isDisabled || String(viewingDetailsOrder.wishingUrl || '').startsWith('disabled://') ? (
+              <div className="p-3.5 bg-red-50 rounded-2xl border border-red-200 space-y-1.5 text-red-700">
+                <span className="text-[10px] font-bold text-red-600 uppercase tracking-wider flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  Link Disabled by Admin
+                </span>
+                <p className="text-xs leading-relaxed">
+                  {viewingDetailsOrder.adminFakePaymentNote || 'Fake payment proof submitted. Request was rejected by admin and this link is permanently disabled.'}
+                </p>
+              </div>
+            ) : (
             <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2.5">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
                 Live Wish Link URL
@@ -647,6 +701,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 </button>
               </div>
             </div>
+            )}
 
             {/* Formatted Information Grid */}
             <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -666,7 +721,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               </div>
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
                 <span className="text-slate-400 font-semibold block text-[10px]">Status & Amount</span>
-                <span className="font-bold text-emerald-600 mt-0.5 block">
+                <span className={`font-bold mt-0.5 block ${
+                  viewingDetailsOrder.isFakePaymentProof || viewingDetailsOrder.isRejected || viewingDetailsOrder.isDisabled
+                    ? 'text-red-600'
+                    : 'text-emerald-600'
+                }`}>
                   {viewingDetailsOrder.status || 'Active & Ready'} • {viewingDetailsOrder.totalPrice === 0 ? 'FREE' : `₹${viewingDetailsOrder.totalPrice}`}
                 </span>
               </div>
@@ -714,7 +773,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
             {/* Footer Actions */}
             <div className="flex flex-wrap items-center justify-between pt-3 border-t border-slate-100 gap-2">
-              {profileTab === 'active' && (
+              {profileTab === 'active' && !viewingDetailsOrder.isFakePaymentProof && !viewingDetailsOrder.isRejected && !viewingDetailsOrder.isDisabled && (
                 <button
                   type="button"
                   onClick={() => {
@@ -729,6 +788,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 </button>
               )}
 
+              {!viewingDetailsOrder.isFakePaymentProof && !viewingDetailsOrder.isRejected && !viewingDetailsOrder.isDisabled && viewingDetailsOrder.wishingUrl && !String(viewingDetailsOrder.wishingUrl).startsWith('disabled://') && (
               <button
                 type="button"
                 onClick={() => handleWhatsAppShare(viewingDetailsOrder)}
@@ -737,6 +797,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <Share2 className="w-3.5 h-3.5" />
                 <span>Share WhatsApp</span>
               </button>
+              )}
 
               <button
                 type="button"
