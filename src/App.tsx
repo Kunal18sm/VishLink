@@ -94,39 +94,47 @@ export default function App() {
     return 'https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&q=80&w=800';
   };
 
-  // Handle deep-link URL paths & ?page= query params on initial load (e.g. /category/all, /?page=admin)
+  // Sync initial route from URL path / query param and support browser Back/Forward
   useEffect(() => {
-    try {
-      const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
-      const params = new URLSearchParams(window.location.search || '');
-      const queryPage = (params.get('page') || '').toLowerCase();
+    const applyRouteFromUrl = () => {
+      try {
+        const path = (window.location.pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+        const params = new URLSearchParams(window.location.search || '');
+        const queryPage = (params.get('page') || '').toLowerCase();
 
-      if (path.startsWith('/category/')) {
-        const cat = decodeURIComponent(path.replace('/category/', '').trim());
-        setSelectedOccasion(cat || 'all');
-        setCurrentPage('all-templates');
-      } else if (path === '/templates' || path === '/all-templates' || queryPage === 'all-templates') {
-        setCurrentPage('all-templates');
-      } else if (path === '/profile' || queryPage === 'profile') {
-        setCurrentPage('profile');
-      } else if (path === '/admin' || queryPage === 'admin') {
-        setCurrentPage('admin');
-      } else if (path === '/chat' || path === '/ai-chat' || queryPage === 'ai-chat') {
-        setCurrentPage('ai-chat');
-      } else if (path === '/about' || queryPage === 'about') {
-        setCurrentPage('about');
-      } else if (path === '/contact' || queryPage === 'contact') {
-        setCurrentPage('contact');
-      } else if (path === '/terms' || queryPage === 'terms') {
-        setCurrentPage('terms');
-      } else if (path === '/faqs' || queryPage === 'faqs') {
-        setCurrentPage('faqs');
-      } else if (path === '/validity' || queryPage === 'validity') {
-        setCurrentPage('validity');
+        if (path.startsWith('/category/')) {
+          const cat = decodeURIComponent(path.replace('/category/', '').trim());
+          setSelectedOccasion(cat || 'all');
+          setCurrentPage('all-templates');
+        } else if (path === '/templates' || path === '/all-templates' || queryPage === 'all-templates') {
+          setCurrentPage('all-templates');
+        } else if (path === '/profile' || queryPage === 'profile') {
+          setCurrentPage('profile');
+        } else if (path === '/admin' || queryPage === 'admin') {
+          setCurrentPage('admin');
+        } else if (path === '/chat' || path === '/ai-chat' || queryPage === 'ai-chat') {
+          setCurrentPage('ai-chat');
+        } else if (path === '/about' || queryPage === 'about') {
+          setCurrentPage('about');
+        } else if (path === '/contact' || queryPage === 'contact') {
+          setCurrentPage('contact');
+        } else if (path === '/terms' || queryPage === 'terms') {
+          setCurrentPage('terms');
+        } else if (path === '/faqs' || queryPage === 'faqs') {
+          setCurrentPage('faqs');
+        } else if (path === '/validity' || queryPage === 'validity') {
+          setCurrentPage('validity');
+        } else if (path === '/' && !queryPage) {
+          setCurrentPage('home');
+        }
+      } catch {
+        // Ignore malformed URLs safely
       }
-    } catch {
-      // Ignore malformed URLs safely
-    }
+    };
+
+    applyRouteFromUrl();
+    window.addEventListener('popstate', applyRouteFromUrl);
+    return () => window.removeEventListener('popstate', applyRouteFromUrl);
   }, []);
 
   // Fetch Live Templates from Backend MongoDB API (/api/templates) with cache + retry for Render cold starts
@@ -277,16 +285,41 @@ export default function App() {
   }, []);
 
 
-  // Page Switcher Helper
-  const navigateToPage = (page: PageType) => {
+  // Page Switcher Helper with clean URL updates for SEO & Back/Forward navigation
+  const getPagePath = (page: PageType, occasion?: string | null): string => {
+    switch (page) {
+      case 'home': return '/';
+      case 'all-templates': return `/category/${encodeURIComponent((occasion || 'all').toLowerCase())}`;
+      case 'about': return '/about';
+      case 'contact': return '/contact';
+      case 'faqs': return '/faqs';
+      case 'validity': return '/validity';
+      case 'terms': return '/terms';
+      case 'profile': return '/profile';
+      case 'admin': return '/admin';
+      case 'ai-chat': return '/chat';
+      case 'customize': return '/customize';
+      default: return '/';
+    }
+  };
+
+  const navigateToPage = (page: PageType, occasionOverride?: string | null) => {
     setCurrentPage(page);
+    try {
+      const nextPath = getPagePath(page, occasionOverride !== undefined ? occasionOverride : selectedOccasion);
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState({ page }, '', nextPath);
+      }
+    } catch {
+      // Ignore history API errors safely
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Section scroll handler for Home Page
   const handleNavigateToSection = (sectionId: string) => {
     if (currentPage !== 'home') {
-      setCurrentPage('home');
+      navigateToPage('home');
       setTimeout(() => {
         const el = document.getElementById(sectionId);
         if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -299,7 +332,7 @@ export default function App() {
 
   const handleSelectOccasion = (occasionName: string) => {
     setSelectedOccasion(occasionName);
-    navigateToPage('all-templates');
+    navigateToPage('all-templates', occasionName);
   };
 
   const handleOpenCustomize = (template: TemplateItem) => {
@@ -342,17 +375,42 @@ export default function App() {
             currentPage === 'home'
               ? 'VishLink - Personalized Wishing Website Links | 3D Birthday Cake & Love Story Generator'
               : currentPage === 'all-templates'
-              ? 'Explore Wish Templates - 3D Cake, Couple Love Story & Celebrations | VishLink'
+              ? `${selectedOccasion && selectedOccasion !== 'all' ? `${selectedOccasion.charAt(0).toUpperCase() + selectedOccasion.slice(1)} ` : ''}Wish Templates - 3D Cake, Couple Love Story & Celebrations | VishLink`
               : currentPage === 'customize'
               ? `Customize ${selectedTemplateForCustomize?.title || 'Wishing Webpage'} | VishLink`
               : currentPage === 'profile'
               ? 'My Purchased Wishing Links & Profile | VishLink'
               : currentPage === 'faqs'
-              ? 'FAQs & Search Guide - WhatsApp Wishing Website Links | VishLink'
+              ? 'FAQs & Guide - WhatsApp Wishing Website Links | VishLink'
+              : currentPage === 'about'
+              ? 'About VishLink - Digital Wishing Website Platform'
+              : currentPage === 'contact'
+              ? 'Contact Support | VishLink'
+              : currentPage === 'validity'
+              ? 'Link Validity & Plans (3 Months & Permanent) | VishLink'
+              : currentPage === 'terms'
+              ? 'Terms & Privacy Policy | VishLink'
               : currentPage === 'admin'
               ? 'Admin Master Control Center | VishLink'
               : 'VishLink - Personalized Wishing Website Links'
           }
+          description={
+            currentPage === 'all-templates'
+              ? `Browse ${selectedOccasion && selectedOccasion !== 'all' ? selectedOccasion : 'all'} interactive wishing website templates on VishLink. Add photos, custom song, and wishes for instant WhatsApp sharing.`
+              : currentPage === 'faqs'
+              ? 'Answers to common questions about creating, customizing, pricing, and sharing personalized wishing website links on VishLink.'
+              : currentPage === 'validity'
+              ? 'Compare VishLink temporary (3-month) and permanent lifetime wishing website link plans.'
+              : currentPage === 'about'
+              ? 'Learn how VishLink helps you turn birthdays, anniversaries, proposals, and festivals into interactive surprise websites.'
+              : undefined
+          }
+          canonicalPath={
+            currentPage === 'all-templates'
+              ? `/category/${encodeURIComponent((selectedOccasion || 'all').toLowerCase())}`
+              : getPagePath(currentPage, selectedOccasion)
+          }
+          noIndex={currentPage === 'admin' || currentPage === 'profile' || currentPage === 'ai-chat'}
         />
         {currentPage === 'home' && (
           <>
