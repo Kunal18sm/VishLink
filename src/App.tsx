@@ -11,7 +11,9 @@ import { InstagramBanner } from './components/InstagramBanner';
 import { Footer } from './components/Footer';
 import { AuthModal } from './components/AuthModal';
 import { SeoHead } from './components/SeoHead';
+import { SeoFaqSection } from './components/SeoFaqSection';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
+import { getCategorySeo } from './data/seoPages';
 
 
 // Pages
@@ -370,12 +372,15 @@ export default function App() {
 
       {/* 3. Dynamic Page View */}
       <main>
+        {(() => {
+          const catSeo = currentPage === 'all-templates' ? getCategorySeo(selectedOccasion) : null;
+          return (
         <SeoHead
           title={
             currentPage === 'home'
-              ? 'VishLink - Personalized Wishing Website Links | 3D Birthday Cake & Love Story Generator'
-              : currentPage === 'all-templates'
-              ? `${selectedOccasion && selectedOccasion !== 'all' ? `${selectedOccasion.charAt(0).toUpperCase() + selectedOccasion.slice(1)} ` : ''}Wish Templates - 3D Cake, Couple Love Story & Celebrations | VishLink`
+              ? 'VishLink - Personalized Birthday, Anniversary & Proposal Wishing Website Links India'
+              : currentPage === 'all-templates' && catSeo
+              ? catSeo.metaTitle
               : currentPage === 'customize'
               ? `Customize ${selectedTemplateForCustomize?.title || 'Wishing Webpage'} | VishLink`
               : currentPage === 'profile'
@@ -395,8 +400,8 @@ export default function App() {
               : 'VishLink - Personalized Wishing Website Links'
           }
           description={
-            currentPage === 'all-templates'
-              ? `Browse ${selectedOccasion && selectedOccasion !== 'all' ? selectedOccasion : 'all'} interactive wishing website templates on VishLink. Add photos, custom song, and wishes for instant WhatsApp sharing.`
+            currentPage === 'all-templates' && catSeo
+              ? catSeo.metaDescription
               : currentPage === 'faqs'
               ? 'Answers to common questions about creating, customizing, pricing, and sharing personalized wishing website links on VishLink.'
               : currentPage === 'validity'
@@ -412,6 +417,8 @@ export default function App() {
           }
           noIndex={currentPage === 'admin' || currentPage === 'profile' || currentPage === 'ai-chat'}
         />
+          );
+        })()}
         {currentPage === 'home' && (
           <>
             <Hero
@@ -440,6 +447,8 @@ export default function App() {
 
             <InstagramBanner />
 
+            <SeoFaqSection />
+
             <FeedbackSection />
           </>
         )}
@@ -448,6 +457,17 @@ export default function App() {
           <AllTemplatesPage
             templates={templates}
             initialCategory={selectedOccasion}
+            onCategoryChange={(cat) => {
+              setSelectedOccasion(cat);
+              try {
+                const nextPath = `/category/${encodeURIComponent((cat || 'all').toLowerCase())}`;
+                if (window.location.pathname !== nextPath) {
+                  window.history.replaceState({ page: 'all-templates', cat }, '', nextPath);
+                }
+              } catch {
+                // ignore
+              }
+            }}
             onBack={() => navigateToPage('home')}
             onOpenCustomizeModal={handleOpenCustomize}
           />
