@@ -162,6 +162,7 @@ app.use((req, res, next) => {
       const shouldSkip =
         reqUrl.startsWith('/api/errors') ||
         (reqUrl.startsWith('/api/auth/me') && (status === 401 || status === 403)) ||
+        (reqUrl.startsWith('/api/chat') && (status === 401 || status === 403)) ||
         (reqUrl.startsWith('/api/admin/') && status < 500);
 
       if (status >= 400 && !shouldSkip && !res.locals.__errorLogged) {
@@ -2078,12 +2079,31 @@ export async function disableExistingRejectedOrders() {
   };
 }
 
+// Drop legacy unique index `user_1` on `chats` collection so users can have both `bot` and `admin` threads without E11000
+async function dropLegacyChatUserUniqueIndex() {
+  try {
+    const indexes = await Chat.collection.indexes();
+    const legacyUniqueUserIdx = indexes.find(
+      (idx) => idx.name === 'user_1' && idx.unique === true
+    );
+    if (legacyUniqueUserIdx) {
+      await Chat.collection.dropIndex('user_1');
+      console.log('Dropped legacy unique index user_1 on chats collection.');
+    }
+  } catch (err) {
+    if (err && err.codeName !== 'IndexNotFound' && err.codeName !== 'NamespaceNotFound') {
+      console.warn('Chat index migration notice:', err.message);
+    }
+  }
+}
+
 // Run one-time safe idempotent sweep on startup once MongoDB connects
 let initialRejectedSweepStarted = false;
 function scheduleInitialRejectedSweep() {
   if (initialRejectedSweepStarted) return;
   if (mongoose.connection.readyState === 1 && permanentConn.readyState === 1) {
     initialRejectedSweepStarted = true;
+    dropLegacyChatUserUniqueIndex().catch(() => {});
     disableExistingRejectedOrders()
       .then((summary) => {
         console.log('🔒 Existing rejected/fake links sync complete:', summary);
@@ -2291,25 +2311,30 @@ app.delete('/api/admin/orders/:id', authenticateToken, adminOnly, async (req, re
 
 // ---------------- CHATBOT & LIVE ADMIN SUPPORT ROUTES ---------------- //
 
-// Get User Chat History (Separate Bot vs Admin Room)
+// Get User Chat History (Login required - separate Bot vs Admin room)
 app.get('/api/chat/history', optionalAuth, async (req, res) => {
   try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        code: 'LOGIN_REQUIRED',
+        message: 'Please log in to view your chat history and message VishLink Support.',
+        messages: [],
+      });
+    }
+
     const sessionId = req.headers['x-session-id'] || req.query.sessionId || '';
     const requestedMode = req.query.chatMode === 'admin' ? 'admin' : 'bot';
-    let userChat = null;
 
-    if (req.user) {
-      userChat = await Chat.findOne({ user: req.user.id, chatMode: requestedMode });
-      // Fallback: Link guest session chat if user logged in
-      if (!userChat && sessionId) {
-        userChat = await Chat.findOne({ sessionId, chatMode: requestedMode });
-        if (userChat && !userChat.user) {
-          userChat.user = req.user.id;
-          await userChat.save();
-        }
+    let userChat = await Chat.findOne({ user: req.user.id, chatMode: requestedMode });
+    // Link any older guest session chat matching this sessionId when user logs in
+    if (!userChat && sessionId) {
+      const legacyChat = await Chat.findOne({ sessionId, chatMode: requestedMode, user: null });
+      if (legacyChat) {
+        legacyChat.user = req.user.id;
+        await legacyChat.save().catch(() => {});
+        userChat = legacyChat;
       }
-    } else if (sessionId) {
-      userChat = await Chat.findOne({ sessionId, chatMode: requestedMode });
     }
 
     if (!userChat) {
@@ -2326,58 +2351,84 @@ app.get('/api/chat/history', optionalAuth, async (req, res) => {
   }
 });
 
-// Send Chat Message (Completely Separated Bot vs Admin Mode)
+// Send Chat Message (Login required - completely separated Bot vs Admin mode)
 app.post('/api/chat', optionalAuth, async (req, res) => {
   try {
-    const { message, conversationHistory, chatMode = 'bot', sessionId: reqSessionId } = req.body;
-    if (!message || !message.trim()) {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        code: 'LOGIN_REQUIRED',
+        message: 'Please log in first to chat with VishLink Admin Support or AI Assistant.',
+      });
+    }
+
+    const { message, conversationHistory, chatMode = 'bot', sessionId: reqSessionId } = req.body || {};
+    if (!message || !String(message).trim()) {
       return res.status(400).json({ success: false, message: 'Message cannot be empty.' });
     }
 
-    const sessionId = reqSessionId || req.headers['x-session-id'] || `session_${Date.now()}`;
+    const sessionId = reqSessionId || req.headers['x-session-id'] || '';
     const mode = chatMode === 'admin' ? 'admin' : 'bot';
-    let userChat = null;
 
-    if (req.user) {
-      userChat = await Chat.findOne({ user: req.user.id, chatMode: mode });
-      if (!userChat && sessionId) {
-        userChat = await Chat.findOne({ sessionId, chatMode: mode });
-        if (userChat) {
-          userChat.user = req.user.id;
-        }
+    let userChat = await Chat.findOne({ user: req.user.id, chatMode: mode });
+    if (!userChat && sessionId) {
+      userChat = await Chat.findOne({ sessionId, chatMode: mode, user: null });
+      if (userChat) {
+        userChat.user = req.user.id;
       }
-      if (!userChat) {
-        userChat = new Chat({ user: req.user.id, sessionId, chatMode: mode, messages: [] });
-      }
-    } else {
-      userChat = await Chat.findOne({ sessionId, chatMode: mode });
-      if (!userChat) {
-        userChat = new Chat({ sessionId, chatMode: mode, messages: [] });
-      }
+    }
+    if (!userChat) {
+      userChat = new Chat({ user: req.user.id, sessionId, chatMode: mode, messages: [] });
     }
 
     userChat.chatMode = mode;
-    const cleanUserText = message.trim();
+    const cleanUserText = String(message).trim();
     userChat.messages.push({
-      sender: req.user ? req.user.id : undefined,
+      sender: req.user.id,
       senderRole: 'user',
       text: cleanUserText,
       status: mode === 'admin' ? 'delivered' : 'read',
     });
 
+    const saveChatSafely = async (chatDoc) => {
+      try {
+        await chatDoc.save();
+        return chatDoc;
+      } catch (saveErr) {
+        if (saveErr && saveErr.code === 11000) {
+          await dropLegacyChatUserUniqueIndex();
+          try {
+            await chatDoc.save();
+            return chatDoc;
+          } catch {
+            const existing = await Chat.findOne({ user: req.user.id, chatMode: mode });
+            if (existing) {
+              existing.messages.push(...chatDoc.messages.slice(-2));
+              existing.lastMessage = chatDoc.lastMessage;
+              existing.lastMessageAt = chatDoc.lastMessageAt;
+              existing.unreadByAdmin = chatDoc.unreadByAdmin;
+              await existing.save();
+              return existing;
+            }
+          }
+        }
+        throw saveErr;
+      }
+    };
+
     if (mode === 'admin') {
       userChat.lastMessage = `[User]: ${cleanUserText}`;
       userChat.lastMessageAt = new Date();
       userChat.unreadByAdmin = true;
-      await userChat.save();
+      userChat = await saveChatSafely(userChat);
 
       // Trigger Admin Live Notification
-      const userNameStr = req.user ? (req.user.username || req.user.email) : 'Guest Visitor';
+      const userNameStr = req.user.username || req.user.email || 'User';
       notifyAdmin({
         type: 'LIVE_CHAT_MESSAGE',
         title: 'New Live Support Message',
         message: `${userNameStr}: "${cleanUserText}"`,
-        details: { chatId: userChat._id, userId: req.user ? req.user.id : null },
+        details: { chatId: userChat._id, userId: req.user.id },
       });
 
       return res.json({
@@ -2397,7 +2448,7 @@ app.post('/api/chat', optionalAuth, async (req, res) => {
     });
     userChat.lastMessage = aiReply;
     userChat.lastMessageAt = new Date();
-    await userChat.save();
+    userChat = await saveChatSafely(userChat);
 
     res.json({
       success: true,

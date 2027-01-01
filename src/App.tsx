@@ -555,6 +555,8 @@ export default function App() {
         {currentPage === 'ai-chat' && (
           <AiChatPage
             initialMode={chatInitialMode}
+            currentUser={currentUser}
+            onOpenAuth={() => setIsAuthModalOpen(true)}
             onBack={() => {
               setChatInitialMode('admin');
               navigateToPage('home');

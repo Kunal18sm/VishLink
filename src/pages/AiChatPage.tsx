@@ -10,6 +10,8 @@ import {
   Headphones,
   CheckCheck,
   Clock,
+  LogIn,
+  Lock,
 } from 'lucide-react';
 import { safeGetItem, safeSetItem, safeParseJsonResponse } from '../utils/safeStorage';
 
@@ -24,6 +26,8 @@ interface Message {
 interface AiChatPageProps {
   onBack: () => void;
   initialMode?: 'bot' | 'admin';
+  currentUser?: any;
+  onOpenAuth?: () => void;
 }
 
 const getChatSessionId = (): string => {
@@ -35,8 +39,23 @@ const getChatSessionId = (): string => {
   return sId;
 };
 
-export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'admin' }) => {
+export const AiChatPage: React.FC<AiChatPageProps> = ({
+  onBack,
+  initialMode = 'admin',
+  currentUser,
+  onOpenAuth,
+}) => {
   const [chatMode, setChatMode] = useState<'bot' | 'admin'>(initialMode);
+  const [requiresLogin, setRequiresLogin] = useState<boolean>(
+    () => !(currentUser || safeGetItem('vishlink_token'))
+  );
+
+  const isAuthenticated = Boolean(currentUser || safeGetItem('vishlink_token')) && !requiresLogin;
+
+  useEffect(() => {
+    const hasAuth = Boolean(currentUser || safeGetItem('vishlink_token'));
+    setRequiresLogin(!hasAuth);
+  }, [currentUser]);
 
   useEffect(() => {
     if (initialMode) {
@@ -69,18 +88,31 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
   };
 
   const fetchChatHistory = async (mode: 'bot' | 'admin') => {
+    const token = safeGetItem('vishlink_token');
+    if (!token) {
+      setRequiresLogin(true);
+      return;
+    }
+
     try {
       const sId = getChatSessionId();
-      const token = safeGetItem('vishlink_token');
       const headers: Record<string, string> = {
         'x-session-id': sId,
+        Authorization: `Bearer ${token}`,
       };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch(`/api/chat/history?chatMode=${mode}&sessionId=${encodeURIComponent(sId)}`, { headers });
+      if (res.status === 401 || res.status === 403) {
+        setRequiresLogin(true);
+        return;
+      }
       if (!res.ok) return;
       const data = await safeParseJsonResponse(res);
-      if (res.ok && data.success && Array.isArray(data.messages)) {
+      if (data?.code === 'LOGIN_REQUIRED') {
+        setRequiresLogin(true);
+        return;
+      }
+      if (data.success && Array.isArray(data.messages)) {
         const formatted: Message[] = data.messages.map((m: any, idx: number) => ({
           id: m._id || String(idx),
           senderRole: m.senderRole || (mode === 'admin' ? 'admin' : 'bot'),
@@ -107,26 +139,34 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
     }
   };
 
-  // Initial fetch for both rooms on mount
+  // Initial fetch for both rooms once user is authenticated
   useEffect(() => {
+    if (!isAuthenticated) return;
     fetchChatHistory('bot');
     fetchChatHistory('admin');
-  }, []);
+  }, [isAuthenticated]);
 
-  // Poll for Live Admin replies every 4 seconds when user is on Admin tab
+  // Poll for Live Admin replies every 4 seconds only when logged in and on Admin tab
   useEffect(() => {
-    if (chatMode === 'admin') {
+    if (chatMode === 'admin' && isAuthenticated) {
       fetchChatHistory('admin');
       const interval = setInterval(() => {
         fetchChatHistory('admin');
       }, 4000);
       return () => clearInterval(interval);
     }
-  }, [chatMode]);
+  }, [chatMode, isAuthenticated]);
 
   const handleSendMessage = async (textToSend?: string) => {
     const query = textToSend || inputText;
     if (!query.trim()) return;
+
+    const token = safeGetItem('vishlink_token');
+    if (!token || !isAuthenticated) {
+      setRequiresLogin(true);
+      if (onOpenAuth) onOpenAuth();
+      return;
+    }
 
     const userMsg: Message = {
       id: Date.now().toString(),
@@ -154,12 +194,11 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
       }));
 
       const sId = getChatSessionId();
-      const token = safeGetItem('vishlink_token');
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'x-session-id': sId,
+        Authorization: `Bearer ${token}`,
       };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch('/api/chat', {
         method: 'POST',
@@ -172,7 +211,18 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
         }),
       });
 
+      if (res.status === 401 || res.status === 403) {
+        setRequiresLogin(true);
+        if (onOpenAuth) onOpenAuth();
+        return;
+      }
+
       const data = await safeParseJsonResponse(res);
+      if (data?.code === 'LOGIN_REQUIRED') {
+        setRequiresLogin(true);
+        if (onOpenAuth) onOpenAuth();
+        return;
+      }
       if (data.messages && Array.isArray(data.messages)) {
         const formatted: Message[] = data.messages.map((m: any, idx: number) => ({
           id: m._id || String(idx),
@@ -218,6 +268,67 @@ export const AiChatPage: React.FC<AiChatPageProps> = ({ onBack, initialMode = 'a
     }
     return true;
   });
+
+  if (!isAuthenticated) {
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col bg-[#0b0f19] text-slate-100 h-[100dvh] w-full">
+        <div className="bg-gradient-to-r from-[#0d1222] via-[#1a233d] to-[#2b172a] text-white p-3.5 sm:p-4 shadow-md border-b border-slate-800 flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="rounded-xl bg-white/10 p-2 text-white hover:bg-white/20 transition cursor-pointer shrink-0"
+            title="Back to Home"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-tr from-[#e15b70] to-[#f48a9b] text-white shadow-md shrink-0">
+            <Headphones className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-base sm:text-lg font-bold font-serif text-white tracking-wide">
+              VishLink Support Chat
+            </h1>
+            <p className="text-[11px] text-slate-300">Live Admin &amp; AI Assistant</p>
+          </div>
+        </div>
+
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-slate-800 p-8 text-center space-y-5 shadow-2xl">
+            <div className="mx-auto w-16 h-16 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-[#e15b70]">
+              <Lock className="w-8 h-8" />
+            </div>
+
+            <div className="space-y-2">
+              <h2 className="text-xl font-bold text-white">Login Required to Start Chat</h2>
+              <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
+                Please log in or create a free VishLink account first so you can chat with our Admin Support team and AI Assistant, and save your conversation history.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (onOpenAuth) onOpenAuth();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#e15b70] to-[#d4485e] hover:opacity-95 text-white font-bold text-sm py-3 px-5 shadow-lg shadow-rose-950/50 transition cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Login / Sign Up to Chat</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onBack}
+                className="w-full rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs py-2.5 px-5 transition cursor-pointer"
+              >
+                Back to Home
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#0b0f19] text-slate-100 overflow-hidden h-[100dvh] w-full">
